@@ -1,5 +1,20 @@
-import { useState, type FormEvent } from 'react';
-import { Pencil, Plus, Trash2, Check, X, Upload, KeyRound, Copy, RefreshCw } from 'lucide-react';
+import { useMemo, useState, type FormEvent } from 'react';
+import {
+  Check,
+  ChevronLeft,
+  ChevronRight,
+  Copy,
+  Download,
+  GraduationCap,
+  KeyRound,
+  Pencil,
+  Plus,
+  RefreshCw,
+  Search,
+  Trash2,
+  Upload,
+  X,
+} from 'lucide-react';
 import type {
   LMSState,
   SchoolClass,
@@ -11,22 +26,41 @@ import type {
 import {
   DEFAULT_USER_PASSWORD,
   ROLE_LABELS,
+  applyClassPromotion,
+  buildCsvContent,
+  buildResetLMSState,
+  buildTeacherAssignmentTableRows,
   createId,
   deriveUsernameFromEmail,
+  extractEntryYearFromAcademicYear,
   generateTemporaryPassword,
   hashPasswordLocal,
   sanitizeUsername,
+  suggestCohortCode,
+  triggerCsvDownload,
   validateHttpsUrl,
   type ImportableUserRole,
 } from '../../utils/lmsLogic';
+import { AnnouncementsPanel } from '../AnnouncementsPanel';
+import { EducationCalendarPanel } from '../EducationCalendarPanel';
 import { SchoolLogo } from '../SchoolLogo';
 import { UserImportPanel } from './UserImportPanel';
+import { BackupRestorePanel } from './BackupRestorePanel';
+import { ClassPromotionModal } from './ClassPromotionModal';
+import { ParentRelationsTablePanel } from './ParentRelationsTablePanel';
+import { HomeroomPanel } from './HomeroomPanel';
+import { SystemVersionPanel } from './SystemVersionPanel';
 
 interface SuperAdminViewProps {
   activeTab: string;
+  currentAdminId?: string;
   state: LMSState;
   onUpdateState: (updater: (prev: LMSState) => LMSState) => void;
   onNotify: (message: string, variant?: 'success' | 'error' | 'info') => void;
+  cloudMode?: boolean;
+  isCloudBusy?: boolean;
+  onPushAllToCloud?: () => Promise<void>;
+  onPullFromCloud?: () => Promise<void>;
 }
 
 const MANAGEABLE_ROLES: UserRole[] = [
@@ -39,9 +73,14 @@ const MANAGEABLE_ROLES: UserRole[] = [
 
 export function SuperAdminView({
   activeTab,
+  currentAdminId,
   state,
   onUpdateState,
   onNotify,
+  cloudMode,
+  isCloudBusy,
+  onPushAllToCloud,
+  onPullFromCloud,
 }: SuperAdminViewProps) {
   // === Config state ===
   const [configDraft, setConfigDraft] = useState<SchoolConfig>(state.config);
@@ -76,7 +115,11 @@ export function SuperAdminView({
   };
 
   // === Users CRUD state ===
+  const USERS_PAGE_SIZE = 25;
   const [roleFilter, setRoleFilter] = useState<'all' | UserRole>('all');
+  const [userSearch, setUserSearch] = useState('');
+  const [userClassFilter, setUserClassFilter] = useState('all');
+  const [userPage, setUserPage] = useState(1);
   const [showImportPanel, setShowImportPanel] = useState(false);
   const [editingUserId, setEditingUserId] = useState<string | null>(null);
   const [resetTargetUser, setResetTargetUser] = useState<UserAccount | null>(null);
@@ -143,7 +186,7 @@ export function SuperAdminView({
     const rawPassword = userForm.password.trim();
 
     if (!name || !email || !identifier) {
-      setUserError('Nama lengkap, email, dan NIP/NISN/ID wajib diisi.');
+      setUserError('Nama lengkap, email, dan NIP/NIS/ID wajib diisi.');
       return;
     }
     if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
@@ -182,7 +225,7 @@ export function SuperAdminView({
       (u) => u.identifier.toLowerCase() === identifier.toLowerCase() && u.id !== editingUserId
     );
     if (identifierExists) {
-      setUserError(`ID / NIP / NISN "${identifier}" sudah terdaftar pada akun lain.`);
+      setUserError(`ID / NIP / NIS "${identifier}" sudah terdaftar pada akun lain.`);
       return;
     }
 
@@ -343,29 +386,57 @@ export function SuperAdminView({
   };
 
   // === Classes & Subjects CRUD state ===
-  const [classForm, setClassForm] = useState({ name: '', gradeLevel: '8', homeroomTeacherId: '' });
+  const [classForm, setClassForm] = useState({
+    name: '',
+    gradeLevel: '7',
+    cohortCode: '',
+    homeroomTeacherId: '',
+  });
+  const [classGradeFilter, setClassGradeFilter] = useState<'all' | '7' | '8' | '9' | 'alumni'>('all');
+  const [showPromotionModal, setShowPromotionModal] = useState(false);
   const [subjectForm, setSubjectForm] = useState({ code: '', name: '', description: '' });
   const [assignmentForm, setAssignmentForm] = useState({
     teacherId: state.users.find((u) => u.role === 'guru')?.id ?? '',
     subjectId: state.subjects[0]?.id ?? '',
     classId: state.classes[0]?.id ?? '',
   });
+  const [assignmentClassFilter, setAssignmentClassFilter] = useState('all');
+  const [assignmentSearch, setAssignmentSearch] = useState('');
 
   const handleAddClass = (e: FormEvent) => {
     e.preventDefault();
-    if (!classForm.name.trim()) {
+    const cleanName = classForm.name.trim();
+    if (!cleanName) {
       onNotify('Nama kelas wajib diisi.', 'error');
       return;
     }
+    const grade = classForm.gradeLevel.trim() || '7';
+    const entryYear = extractEntryYearFromAcademicYear(state.config.academicYear);
+    const cohortCode =
+      classForm.cohortCode.trim().toUpperCase() || suggestCohortCode(entryYear, cleanName);
     const newClass: SchoolClass = {
       id: createId('cls'),
-      name: classForm.name.trim(),
-      gradeLevel: classForm.gradeLevel.trim() || '8',
+      name: cleanName,
+      gradeLevel: grade,
+      cohortCode,
+      entryYear,
       homeroomTeacherId: classForm.homeroomTeacherId || undefined,
     };
     onUpdateState((prev) => ({ ...prev, classes: [...prev.classes, newClass] }));
-    setClassForm({ name: '', gradeLevel: '8', homeroomTeacherId: '' });
-    onNotify(`Kelas ${newClass.name} berhasil ditambahkan.`);
+    setClassForm({ name: '', gradeLevel: grade, cohortCode: '', homeroomTeacherId: '' });
+    onNotify(`Kelas ${newClass.name} (Angkatan ${cohortCode}) berhasil ditambahkan.`);
+  };
+
+  const handleConfirmPromotion = (options: { advanceAcademicYear: boolean }) => {
+    const result = applyClassPromotion(state, options);
+    onUpdateState(() => result.nextState);
+    setShowPromotionModal(false);
+    const yearNote = options.advanceAcademicYear
+      ? ` · Tahun Ajaran kini ${result.nextState.config.academicYear} (Ganjil)`
+      : '';
+    onNotify(
+      `Kenaikan kelas selesai: ${result.promotedCount} kelas naik tingkat, ${result.graduatedCount} kelas menjadi Alumni${yearNote}.`
+    );
   };
 
   const handleDeleteClass = (cls: SchoolClass) => {
@@ -448,11 +519,75 @@ export function SuperAdminView({
     onNotify('Relasi akun Orang Tua dan Siswa diperbarui.');
   };
 
-  const teachers = state.users.filter((u) => u.role === 'guru');
-  const students = state.users.filter((u) => u.role === 'siswa');
-  const parents = state.users.filter((u) => u.role === 'orang_tua');
-  const filteredUsers =
-    roleFilter === 'all' ? state.users : state.users.filter((u) => u.role === roleFilter);
+  const teachers = useMemo(() => state.users.filter((u) => u.role === 'guru'), [state.users]);
+  const students = useMemo(() => state.users.filter((u) => u.role === 'siswa'), [state.users]);
+  const studentById = useMemo(() => new Map(students.map((s) => [s.id, s])), [students]);
+  const classById = useMemo(() => new Map(state.classes.map((c) => [c.id, c])), [state.classes]);
+  const assignmentRows = useMemo(() => buildTeacherAssignmentTableRows(state), [state]);
+  const filteredAssignmentRows = useMemo(() => {
+    const q = assignmentSearch.trim().toLowerCase();
+    return assignmentRows.filter((row) => {
+      if (assignmentClassFilter !== 'all' && row.classId !== assignmentClassFilter) return false;
+      if (!q) return true;
+      return (
+        row.className.toLowerCase().includes(q) ||
+        row.subjectName.toLowerCase().includes(q) ||
+        row.subjectCode.toLowerCase().includes(q) ||
+        row.teacherName.toLowerCase().includes(q) ||
+        row.teacherNip.toLowerCase().includes(q)
+      );
+    });
+  }, [assignmentRows, assignmentClassFilter, assignmentSearch]);
+
+  const handleExportAssignmentsCsv = () => {
+    const csv = buildCsvContent(
+      ['Kelas', 'Mata Pelajaran', 'Kode Mapel', 'Guru'],
+      filteredAssignmentRows.map((row) => [
+        row.className,
+        row.subjectName,
+        row.subjectCode,
+        row.teacherName,
+      ])
+    );
+    triggerCsvDownload('penugasan-kelas-mapel-guru.csv', csv);
+    onNotify(`Daftar penugasan guru (${filteredAssignmentRows.length} baris) berhasil diunduh.`);
+  };
+
+  const roleCounts = useMemo(() => {
+    const counts: Record<UserRole, number> = {
+      super_admin: 0,
+      kepala_sekolah: 0,
+      guru: 0,
+      siswa: 0,
+      orang_tua: 0,
+    };
+    for (const u of state.users) counts[u.role]++;
+    return counts;
+  }, [state.users]);
+
+  const filteredUsers = useMemo(() => {
+    const q = userSearch.trim().toLowerCase();
+    return state.users.filter((u) => {
+      if (roleFilter !== 'all' && u.role !== roleFilter) return false;
+      if (roleFilter === 'siswa' && userClassFilter !== 'all' && u.classId !== userClassFilter) {
+        return false;
+      }
+      if (!q) return true;
+      return (
+        u.name.toLowerCase().includes(q) ||
+        u.email.toLowerCase().includes(q) ||
+        (u.username ?? '').toLowerCase().includes(q) ||
+        u.identifier.toLowerCase().includes(q)
+      );
+    });
+  }, [state.users, roleFilter, userSearch, userClassFilter]);
+
+  const totalUserPages = Math.max(1, Math.ceil(filteredUsers.length / USERS_PAGE_SIZE));
+  const safeUserPage = Math.min(userPage, totalUserPages);
+  const pagedUsers = filteredUsers.slice(
+    (safeUserPage - 1) * USERS_PAGE_SIZE,
+    safeUserPage * USERS_PAGE_SIZE
+  );
 
   if (activeTab === 'config') {
     return (
@@ -668,7 +803,7 @@ export function SuperAdminView({
             }`}
           >
             <Upload className="h-4 w-4" aria-hidden="true" />
-            <span>{showImportPanel ? 'Tutup Import Akun' : 'Import Akun (CSV)'}</span>
+            <span>{showImportPanel ? 'Tutup Import Akun' : 'Import Akun (Excel / CSV)'}</span>
           </button>
         </div>
 
@@ -803,7 +938,7 @@ export function SuperAdminView({
 
             <div>
               <label htmlFor="usr-id" className="block text-xs font-medium text-slate-600 mb-1">
-                NIP / NISN / ID
+                NIP / NIS / ID
               </label>
               <input
                 id="usr-id"
@@ -870,7 +1005,7 @@ export function SuperAdminView({
                         <span className="min-w-0">
                           <span className="block font-medium truncate">{student.name}</span>
                           <span className="block text-[11px] text-slate-500 tabular-nums">
-                            {cls?.name ?? '—'} · NISN {student.identifier}
+                            {cls?.name ?? '—'} · NIS {student.identifier}
                           </span>
                         </span>
                       </label>
@@ -906,7 +1041,7 @@ export function SuperAdminView({
                 Kredensial akun {createdCredential.name} ({createdCredential.roleLabel}) siap digunakan
               </p>
               <p className="text-emerald-800">
-                Username: <code className="font-mono font-semibold text-slate-900 select-all">{createdCredential.username}</code>
+                Email Login: <code className="font-mono font-semibold text-slate-900 select-all">{createdCredential.email}</code>
                 {' · '}
                 Password: <code className="font-mono font-semibold text-slate-900 select-all">{createdCredential.password}</code>
               </p>
@@ -916,7 +1051,7 @@ export function SuperAdminView({
                 type="button"
                 onClick={() =>
                   handleCopyPassword(
-                    `Username: ${createdCredential.username}\nPassword: ${createdCredential.password}`
+                    `Email: ${createdCredential.email}\nPassword: ${createdCredential.password}`
                   )
                 }
                 className="inline-flex items-center gap-1.5 rounded-lg bg-[#0F766E] px-3 py-1.5 text-xs font-medium text-white hover:bg-[#115E59] cursor-pointer whitespace-nowrap"
@@ -936,23 +1071,67 @@ export function SuperAdminView({
           </div>
         )}
 
-        {/* Filter & tabel akun */}
+        {/* Filter & tabel akun (paginasi + pencarian untuk skala ratusan pengguna) */}
         <div className="space-y-3">
-          <div className="flex flex-wrap items-center gap-1 p-1 bg-slate-200/70 rounded-lg w-fit">
-            {(['all', ...MANAGEABLE_ROLES] as const).map((r) => (
-              <button
-                key={r}
-                type="button"
-                onClick={() => setRoleFilter(r)}
-                className={`px-3 py-1.5 text-xs font-medium rounded-md transition-colors cursor-pointer whitespace-nowrap ${
-                  roleFilter === r
-                    ? 'bg-white text-slate-900 shadow-sm'
-                    : 'text-slate-600 hover:text-slate-900'
-                }`}
-              >
-                {r === 'all' ? `Semua (${state.users.length})` : ROLE_LABELS[r]}
-              </button>
-            ))}
+          <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+            <div className="flex flex-wrap items-center gap-1 p-1 bg-slate-200/70 rounded-lg w-fit">
+              {(['all', ...MANAGEABLE_ROLES] as const).map((r) => (
+                <button
+                  key={r}
+                  type="button"
+                  onClick={() => {
+                    setRoleFilter(r);
+                    setUserPage(1);
+                    if (r !== 'siswa') setUserClassFilter('all');
+                  }}
+                  className={`px-3 py-1.5 text-xs font-medium rounded-md transition-colors cursor-pointer whitespace-nowrap ${
+                    roleFilter === r
+                      ? 'bg-white text-slate-900 shadow-sm'
+                      : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  {r === 'all'
+                    ? `Semua (${state.users.length})`
+                    : `${ROLE_LABELS[r]} (${roleCounts[r]})`}
+                </button>
+              ))}
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2">
+              {roleFilter === 'siswa' && (
+                <select
+                  aria-label="Filter kelas siswa"
+                  value={userClassFilter}
+                  onChange={(e) => {
+                    setUserClassFilter(e.target.value);
+                    setUserPage(1);
+                  }}
+                  className="rounded-lg border border-slate-300 bg-white px-2.5 py-2 text-xs font-medium text-slate-700 focus:border-teal-700 focus:outline-none"
+                >
+                  <option value="all">Semua Kelas</option>
+                  {state.classes.map((cls) => (
+                    <option key={cls.id} value={cls.id}>Kelas {cls.name}</option>
+                  ))}
+                </select>
+              )}
+              <div className="relative w-full sm:w-64">
+                <Search
+                  className="absolute left-3 top-1/2 -translate-y-1/2 h-3.5 w-3.5 text-slate-400"
+                  aria-hidden="true"
+                />
+                <input
+                  type="text"
+                  value={userSearch}
+                  onChange={(e) => {
+                    setUserSearch(e.target.value);
+                    setUserPage(1);
+                  }}
+                  placeholder="Cari nama, username, email, ID..."
+                  aria-label="Cari akun pengguna"
+                  className="w-full rounded-lg border border-slate-300 bg-white pl-8 pr-3 py-2 text-xs focus:border-teal-700 focus:outline-none"
+                />
+              </div>
+            </div>
           </div>
 
           <div className="bg-white border border-slate-200 rounded-xl overflow-x-auto">
@@ -961,99 +1140,140 @@ export function SuperAdminView({
                 <tr>
                   <th className="px-4 py-3">Nama & Email</th>
                   <th className="px-4 py-3">Peran</th>
-                  <th className="px-4 py-3">ID / NIP / NISN</th>
+                  <th className="px-4 py-3">ID / NIP / NIS</th>
                   <th className="px-4 py-3">Kelas / Relasi Anak</th>
                   <th className="px-4 py-3">Status</th>
                   <th className="px-4 py-3 text-right">Aksi</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100">
-                {filteredUsers.map((user) => {
-                  const cls = state.classes.find((c) => c.id === user.classId);
-                  const linkedChildren =
-                    user.role === 'orang_tua'
-                      ? (user.linkedStudentIds ?? [])
-                          .map((sid) => students.find((s) => s.id === sid)?.name)
-                          .filter((n): n is string => Boolean(n))
-                      : [];
-                  return (
-                    <tr key={user.id} className="hover:bg-slate-50/70">
-                      <td className="px-4 py-3">
-                        <div className="font-medium text-slate-900">{user.name}</div>
-                        <div className="text-xs text-slate-500">
-                          {user.email}
-                          {user.username && (
-                            <span className="font-mono text-slate-600"> · @{user.username}</span>
-                          )}
-                        </div>
-                      </td>
-                      <td className="px-4 py-3 text-slate-700 whitespace-nowrap">
-                        {ROLE_LABELS[user.role]}
-                      </td>
-                      <td className="px-4 py-3 font-mono text-xs text-slate-600 tabular-nums whitespace-nowrap">
-                        {user.identifier}
-                      </td>
-                      <td className="px-4 py-3 text-slate-600">
-                        {user.role === 'orang_tua' ? (
-                          linkedChildren.length > 0 ? (
-                            <span className="text-xs text-teal-800 font-medium">
-                              Anak: {linkedChildren.join(', ')}
-                            </span>
+                {pagedUsers.length === 0 ? (
+                  <tr>
+                    <td colSpan={6} className="px-4 py-8 text-center text-sm text-slate-500">
+                      Tidak ada akun yang cocok dengan filter atau pencarian.
+                    </td>
+                  </tr>
+                ) : (
+                  pagedUsers.map((user) => {
+                    const cls = user.classId ? classById.get(user.classId) : undefined;
+                    const linkedChildren =
+                      user.role === 'orang_tua'
+                        ? (user.linkedStudentIds ?? [])
+                            .map((sid) => studentById.get(sid)?.name)
+                            .filter((n): n is string => Boolean(n))
+                        : [];
+                    return (
+                      <tr key={user.id} className="hover:bg-slate-50/70">
+                        <td className="px-4 py-3">
+                          <div className="font-medium text-slate-900">{user.name}</div>
+                          <div className="text-xs text-slate-500">
+                            {user.email}
+                            {user.username && (
+                              <span className="font-mono text-slate-600"> · @{user.username}</span>
+                            )}
+                          </div>
+                        </td>
+                        <td className="px-4 py-3 text-slate-700 whitespace-nowrap">
+                          {ROLE_LABELS[user.role]}
+                        </td>
+                        <td className="px-4 py-3 font-mono text-xs text-slate-600 tabular-nums whitespace-nowrap">
+                          {user.identifier}
+                        </td>
+                        <td className="px-4 py-3 text-slate-600">
+                          {user.role === 'orang_tua' ? (
+                            linkedChildren.length > 0 ? (
+                              <span className="text-xs text-teal-800 font-medium">
+                                Anak: {linkedChildren.join(', ')}
+                              </span>
+                            ) : (
+                              <span className="text-xs text-slate-400">Belum tertaut</span>
+                            )
                           ) : (
-                            <span className="text-xs text-slate-400">Belum tertaut</span>
-                          )
-                        ) : (
-                          cls?.name ?? '—'
-                        )}
-                      </td>
-                      <td className="px-4 py-3 whitespace-nowrap">
-                        <button
-                          type="button"
-                          onClick={() => handleToggleUserActive(user.id)}
-                          className={`text-xs font-medium cursor-pointer underline-offset-2 hover:underline ${
-                            user.active ? 'text-emerald-700' : 'text-slate-500'
-                          }`}
-                        >
-                          {user.active ? 'Aktif' : 'Nonaktif'}
-                        </button>
-                      </td>
-                      <td className="px-4 py-3 text-right whitespace-nowrap">
-                        <div className="inline-flex items-center gap-1">
+                            cls?.name ?? '—'
+                          )}
+                        </td>
+                        <td className="px-4 py-3 whitespace-nowrap">
                           <button
                             type="button"
-                            onClick={() => handleOpenResetPassword(user)}
-                            aria-label={`Reset password ${user.name}`}
-                            title="Reset password"
-                            className="p-1.5 rounded-md text-slate-500 hover:bg-amber-50 hover:text-amber-800 cursor-pointer"
+                            onClick={() => handleToggleUserActive(user.id)}
+                            className={`text-xs font-medium cursor-pointer underline-offset-2 hover:underline ${
+                              user.active ? 'text-emerald-700' : 'text-slate-500'
+                            }`}
                           >
-                            <KeyRound className="h-4 w-4" aria-hidden="true" />
+                            {user.active ? 'Aktif' : 'Nonaktif'}
                           </button>
-                          <button
-                            type="button"
-                            onClick={() => handleStartEditUser(user)}
-                            aria-label={`Ubah akun ${user.name}`}
-                            title="Ubah akun"
-                            className="p-1.5 rounded-md text-slate-500 hover:bg-slate-100 hover:text-slate-900 cursor-pointer"
-                          >
-                            <Pencil className="h-4 w-4" aria-hidden="true" />
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => handleDeleteUser(user)}
-                            aria-label={`Hapus akun ${user.name}`}
-                            title="Hapus akun"
-                            className="p-1.5 rounded-md text-slate-500 hover:bg-red-50 hover:text-red-700 cursor-pointer"
-                          >
-                            <Trash2 className="h-4 w-4" aria-hidden="true" />
-                          </button>
-                        </div>
-                      </td>
-                    </tr>
-                  );
-                })}
+                        </td>
+                        <td className="px-4 py-3 text-right whitespace-nowrap">
+                          <div className="inline-flex items-center gap-1">
+                            <button
+                              type="button"
+                              onClick={() => handleOpenResetPassword(user)}
+                              aria-label={`Reset password ${user.name}`}
+                              title="Reset password"
+                              className="p-1.5 rounded-md text-slate-500 hover:bg-amber-50 hover:text-amber-800 cursor-pointer"
+                            >
+                              <KeyRound className="h-4 w-4" aria-hidden="true" />
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => handleStartEditUser(user)}
+                              aria-label={`Ubah akun ${user.name}`}
+                              title="Ubah akun"
+                              className="p-1.5 rounded-md text-slate-500 hover:bg-slate-100 hover:text-slate-900 cursor-pointer"
+                            >
+                              <Pencil className="h-4 w-4" aria-hidden="true" />
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => handleDeleteUser(user)}
+                              aria-label={`Hapus akun ${user.name}`}
+                              title="Hapus akun"
+                              className="p-1.5 rounded-md text-slate-500 hover:bg-red-50 hover:text-red-700 cursor-pointer"
+                            >
+                              <Trash2 className="h-4 w-4" aria-hidden="true" />
+                            </button>
+                          </div>
+                        </td>
+                      </tr>
+                    );
+                  })
+                )}
               </tbody>
             </table>
           </div>
+
+          {filteredUsers.length > USERS_PAGE_SIZE && (
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs text-slate-600">
+              <span className="tabular-nums">
+                Menampilkan {(safeUserPage - 1) * USERS_PAGE_SIZE + 1}–
+                {Math.min(safeUserPage * USERS_PAGE_SIZE, filteredUsers.length)} dari{' '}
+                {filteredUsers.length} akun
+              </span>
+              <div className="inline-flex items-center gap-1.5">
+                <button
+                  type="button"
+                  disabled={safeUserPage <= 1}
+                  onClick={() => setUserPage((p) => Math.max(1, p - 1))}
+                  className="inline-flex items-center gap-1 rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 font-medium hover:bg-slate-50 disabled:opacity-40 cursor-pointer"
+                >
+                  <ChevronLeft className="h-3.5 w-3.5" aria-hidden="true" />
+                  <span>Sebelumnya</span>
+                </button>
+                <span className="px-2 font-mono tabular-nums">
+                  {safeUserPage} / {totalUserPages}
+                </span>
+                <button
+                  type="button"
+                  disabled={safeUserPage >= totalUserPages}
+                  onClick={() => setUserPage((p) => Math.min(totalUserPages, p + 1))}
+                  className="inline-flex items-center gap-1 rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 font-medium hover:bg-slate-50 disabled:opacity-40 cursor-pointer"
+                >
+                  <span>Berikutnya</span>
+                  <ChevronRight className="h-3.5 w-3.5" aria-hidden="true" />
+                </button>
+              </div>
+            </div>
+          )}
         </div>
 
         {/* Modal Reset Password */}
@@ -1072,9 +1292,7 @@ export function SuperAdminView({
                   </h2>
                   <p className="mt-0.5 text-xs text-slate-600">
                     {resetTargetUser.name} ·{' '}
-                    <span className="font-mono">
-                      @{resetTargetUser.username ?? deriveUsernameFromEmail(resetTargetUser.email)}
-                    </span>
+                    <span className="font-mono">{resetTargetUser.email}</span>
                   </p>
                 </div>
                 <button
@@ -1187,143 +1405,290 @@ export function SuperAdminView({
   }
 
   if (activeTab === 'academics') {
+    const filteredClasses = state.classes
+      .filter((cls) => {
+        if (classGradeFilter === 'all') return true;
+        if (classGradeFilter === 'alumni') return Boolean(cls.isGraduated);
+        return !cls.isGraduated && cls.gradeLevel === classGradeFilter;
+      })
+      .sort((a, b) => {
+        const gA = a.isGraduated ? 99 : Number(a.gradeLevel) || 98;
+        const gB = b.isGraduated ? 99 : Number(b.gradeLevel) || 98;
+        if (gA !== gB) return gA - gB;
+        return a.name.localeCompare(b.name, 'id');
+      });
+
     return (
       <div className="space-y-8">
-        <div>
-          <h1 className="text-2xl font-semibold tracking-tight text-slate-900">
-            Kelas, Mata Pelajaran & Penugasan Guru
-          </h1>
-          <p className="mt-1 text-sm text-slate-600">
-            Kelola rombongan belajar, daftar mata pelajaran, dan distribusi guru pengampu.
-          </p>
+        <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4">
+          <div>
+            <h1 className="text-2xl font-semibold tracking-tight text-slate-900">
+              Kelas, Mata Pelajaran & Penugasan Guru
+            </h1>
+            <p className="mt-1 text-sm text-slate-600">
+              Satu sistem terpadu Tingkat 7–9 dengan kode angkatan tetap dan promosi kenaikan kelas otomatis.
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={() => setShowPromotionModal(true)}
+            disabled={state.classes.length === 0}
+            className="inline-flex items-center gap-1.5 rounded-lg border border-blue-300 bg-blue-50 px-4 py-2 text-sm font-medium text-blue-800 hover:bg-blue-100 disabled:opacity-50 transition-colors cursor-pointer whitespace-nowrap shrink-0"
+          >
+            <GraduationCap className="h-4 w-4" aria-hidden="true" />
+            <span>Kenaikan Kelas</span>
+          </button>
         </div>
 
-        <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+        <div className="grid grid-cols-1 lg:grid-cols-2 gap-6 items-start">
           {/* Kelas */}
           <section className="bg-white border border-slate-200 rounded-xl p-5 space-y-4">
-            <h2 className="text-base font-semibold text-slate-900">Daftar Kelas</h2>
-            <form onSubmit={handleAddClass} className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
-              <input
-                type="text"
-                value={classForm.name}
-                onChange={(e) => setClassForm({ ...classForm, name: e.target.value })}
-                placeholder="Nama kelas (cth: VIII-C)"
-                aria-label="Nama kelas"
-                className="rounded-lg border border-slate-300 px-3 py-2 text-sm focus:border-teal-700 focus:outline-none"
-              />
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <h2 className="text-base font-semibold text-slate-900">Daftar Kelas</h2>
               <select
-                value={classForm.homeroomTeacherId}
-                onChange={(e) => setClassForm({ ...classForm, homeroomTeacherId: e.target.value })}
-                aria-label="Wali kelas"
-                className="rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm focus:border-teal-700 focus:outline-none"
+                aria-label="Filter tingkat kelas"
+                value={classGradeFilter}
+                onChange={(e) =>
+                  setClassGradeFilter(e.target.value as 'all' | '7' | '8' | '9' | 'alumni')
+                }
+                className="rounded-lg border border-slate-300 bg-white px-2.5 py-1 text-xs font-medium text-slate-700 focus:border-teal-700 focus:outline-none"
               >
-                <option value="">Wali kelas (opsional)</option>
-                {teachers.map((t) => (
-                  <option key={t.id} value={t.id}>{t.name}</option>
-                ))}
+                <option value="all">Semua Tingkat ({state.classes.length})</option>
+                <option value="7">Tingkat 7</option>
+                <option value="8">Tingkat 8</option>
+                <option value="9">Tingkat 9</option>
+                <option value="alumni">Alumni</option>
               </select>
-              <button
-                type="submit"
-                className="rounded-lg bg-[#0F766E] px-3 py-2 text-sm font-medium text-white hover:bg-[#115E59] cursor-pointer whitespace-nowrap"
-              >
-                Tambah Kelas
-              </button>
+            </div>
+
+            <form onSubmit={handleAddClass} className="space-y-2.5">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                <input
+                  type="text"
+                  value={classForm.name}
+                  onChange={(e) => setClassForm({ ...classForm, name: e.target.value })}
+                  placeholder="Nama kelas, cth: VII-A"
+                  aria-label="Nama kelas"
+                  className="min-w-0 rounded-lg border border-slate-300 px-3 py-2 text-sm focus:border-teal-700 focus:outline-none"
+                />
+                <select
+                  value={classForm.gradeLevel}
+                  onChange={(e) => setClassForm({ ...classForm, gradeLevel: e.target.value })}
+                  aria-label="Tingkat kelas"
+                  className="min-w-0 rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm focus:border-teal-700 focus:outline-none"
+                >
+                  <option value="7">Tingkat 7 (Kelas VII)</option>
+                  <option value="8">Tingkat 8 (Kelas VIII)</option>
+                  <option value="9">Tingkat 9 (Kelas IX)</option>
+                </select>
+                <input
+                  type="text"
+                  value={classForm.cohortCode}
+                  onChange={(e) => setClassForm({ ...classForm, cohortCode: e.target.value })}
+                  placeholder="Angkatan, cth: 2026-C"
+                  aria-label="Kode angkatan"
+                  className="min-w-0 rounded-lg border border-slate-300 px-3 py-2 text-sm font-mono focus:border-teal-700 focus:outline-none"
+                />
+                <select
+                  value={classForm.homeroomTeacherId}
+                  onChange={(e) => setClassForm({ ...classForm, homeroomTeacherId: e.target.value })}
+                  aria-label="Wali kelas"
+                  className="min-w-0 rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm focus:border-teal-700 focus:outline-none"
+                >
+                  <option value="">Wali kelas (opsional)</option>
+                  {teachers.map((t) => (
+                    <option key={t.id} value={t.id}>{t.name}</option>
+                  ))}
+                </select>
+              </div>
+              <div className="flex justify-end">
+                <button
+                  type="submit"
+                  className="rounded-lg bg-[#0F766E] px-4 py-2 text-sm font-medium text-white hover:bg-[#115E59] cursor-pointer whitespace-nowrap shrink-0"
+                >
+                  Tambah Kelas
+                </button>
+              </div>
             </form>
 
-            <ul className="divide-y divide-slate-100 border-t border-slate-100">
-              {state.classes.map((cls) => {
-                const homeroom = teachers.find((t) => t.id === cls.homeroomTeacherId);
-                const studentCount = students.filter((s) => s.classId === cls.id).length;
-                return (
-                  <li key={cls.id} className="py-3 flex items-center justify-between gap-3">
-                    <div>
-                      <p className="text-sm font-medium text-slate-900">Kelas {cls.name}</p>
-                      <p className="text-xs text-slate-500 tabular-nums">
-                        {studentCount} siswa · Wali: {homeroom?.name ?? 'Belum ditentukan'}
-                      </p>
-                    </div>
-                    <button
-                      type="button"
-                      onClick={() => handleDeleteClass(cls)}
-                      aria-label={`Hapus kelas ${cls.name}`}
-                      className="p-1.5 rounded-md text-slate-400 hover:bg-red-50 hover:text-red-700 cursor-pointer"
-                    >
-                      <Trash2 className="h-4 w-4" aria-hidden="true" />
-                    </button>
-                  </li>
-                );
-              })}
-            </ul>
+            <div className="overflow-x-auto border border-slate-200 rounded-lg">
+              <table className="w-full text-sm text-left min-w-[460px]">
+                <thead className="border-b border-slate-200 bg-slate-50 text-xs font-medium text-slate-600">
+                  <tr>
+                    <th className="px-3.5 py-2.5">Kelas & Angkatan</th>
+                    <th className="px-3.5 py-2.5">Wali Kelas</th>
+                    <th className="px-3.5 py-2.5 text-center">Siswa</th>
+                    <th className="px-3.5 py-2.5 text-right">Aksi</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100">
+                  {filteredClasses.length === 0 ? (
+                    <tr>
+                      <td colSpan={4} className="px-3.5 py-6 text-center text-xs text-slate-500">
+                        {state.classes.length === 0
+                          ? 'Belum ada kelas terdaftar.'
+                          : 'Tidak ada kelas pada filter tingkat ini.'}
+                      </td>
+                    </tr>
+                  ) : (
+                    filteredClasses.map((cls) => {
+                      const homeroom = teachers.find((t) => t.id === cls.homeroomTeacherId);
+                      const studentCount = students.filter((s) => s.classId === cls.id).length;
+                      return (
+                        <tr key={cls.id} className="hover:bg-slate-50/70">
+                          <td className="px-3.5 py-2.5">
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              <span className="font-medium text-slate-900 whitespace-nowrap">
+                                Kelas {cls.name}
+                              </span>
+                              {cls.isGraduated ? (
+                                <span className="rounded border border-slate-300 bg-slate-100 px-1.5 py-0.5 text-[10px] font-medium text-slate-600">
+                                  Alumni{cls.graduatedYear ? ` ${cls.graduatedYear}` : ''}
+                                </span>
+                              ) : (
+                                <span className="rounded border border-blue-200 bg-blue-50 px-1.5 py-0.5 text-[10px] font-medium text-blue-800">
+                                  Tingkat {cls.gradeLevel}
+                                </span>
+                              )}
+                            </div>
+                            {cls.cohortCode && (
+                              <p className="mt-0.5 font-mono text-[11px] text-slate-500">
+                                Angkatan {cls.cohortCode}
+                              </p>
+                            )}
+                          </td>
+                          <td className="px-3.5 py-2.5 text-xs text-slate-600">
+                            {homeroom?.name ?? 'Belum ditentukan'}
+                          </td>
+                          <td className="px-3.5 py-2.5 text-center text-xs font-mono text-slate-600 tabular-nums">
+                            {studentCount}
+                          </td>
+                          <td className="px-3.5 py-2.5 text-right">
+                            <button
+                              type="button"
+                              onClick={() => handleDeleteClass(cls)}
+                              aria-label={`Hapus kelas ${cls.name}`}
+                              className="p-1.5 rounded-md text-slate-400 hover:bg-red-50 hover:text-red-700 cursor-pointer"
+                            >
+                              <Trash2 className="h-4 w-4" aria-hidden="true" />
+                            </button>
+                          </td>
+                        </tr>
+                      );
+                    })
+                  )}
+                </tbody>
+              </table>
+            </div>
           </section>
 
           {/* Mata Pelajaran */}
           <section className="bg-white border border-slate-200 rounded-xl p-5 space-y-4">
             <h2 className="text-base font-semibold text-slate-900">Mata Pelajaran</h2>
-            <form onSubmit={handleAddSubject} className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+            <form onSubmit={handleAddSubject} className="grid grid-cols-1 sm:grid-cols-[minmax(0,0.8fr)_minmax(0,1.4fr)_auto] gap-2.5">
               <input
                 type="text"
                 value={subjectForm.code}
                 onChange={(e) => setSubjectForm({ ...subjectForm, code: e.target.value })}
-                placeholder="Kode (cth: IPS-8)"
+                placeholder="cth: IPS-8"
                 aria-label="Kode mata pelajaran"
-                className="rounded-lg border border-slate-300 px-3 py-2 text-sm font-mono focus:border-teal-700 focus:outline-none"
+                className="min-w-0 rounded-lg border border-slate-300 px-3 py-2 text-sm font-mono focus:border-teal-700 focus:outline-none"
               />
               <input
                 type="text"
                 value={subjectForm.name}
                 onChange={(e) => setSubjectForm({ ...subjectForm, name: e.target.value })}
-                placeholder="Nama mapel"
+                placeholder="Nama mata pelajaran"
                 aria-label="Nama mata pelajaran"
-                className="rounded-lg border border-slate-300 px-3 py-2 text-sm focus:border-teal-700 focus:outline-none"
+                className="min-w-0 rounded-lg border border-slate-300 px-3 py-2 text-sm focus:border-teal-700 focus:outline-none"
               />
               <button
                 type="submit"
-                className="rounded-lg bg-[#0F766E] px-3 py-2 text-sm font-medium text-white hover:bg-[#115E59] cursor-pointer whitespace-nowrap"
+                className="rounded-lg bg-[#0F766E] px-3.5 py-2 text-sm font-medium text-white hover:bg-[#115E59] cursor-pointer whitespace-nowrap"
               >
-                Tambah Mapel
+                Tambah
               </button>
             </form>
 
-            <ul className="divide-y divide-slate-100 border-t border-slate-100">
-              {state.subjects.map((sub) => (
-                <li key={sub.id} className="py-3 flex items-center justify-between gap-3">
-                  <div className="min-w-0">
-                    <p className="text-sm font-medium text-slate-900">
-                      {sub.name}{' '}
-                      <span className="font-mono text-xs font-normal text-slate-500">
-                        · {sub.code}
-                      </span>
-                    </p>
-                    {sub.description && (
-                      <p className="text-xs text-slate-500 truncate">{sub.description}</p>
-                    )}
-                  </div>
-                  <button
-                    type="button"
-                    onClick={() => handleDeleteSubject(sub)}
-                    aria-label={`Hapus mata pelajaran ${sub.name}`}
-                    className="p-1.5 rounded-md text-slate-400 hover:bg-red-50 hover:text-red-700 cursor-pointer shrink-0"
-                  >
-                    <Trash2 className="h-4 w-4" aria-hidden="true" />
-                  </button>
-                </li>
-              ))}
-            </ul>
+            <div className="overflow-x-auto border border-slate-200 rounded-lg">
+              <table className="w-full text-sm text-left min-w-[420px]">
+                <thead className="border-b border-slate-200 bg-slate-50 text-xs font-medium text-slate-600">
+                  <tr>
+                    <th className="px-3.5 py-2.5">Kode</th>
+                    <th className="px-3.5 py-2.5">Mata Pelajaran</th>
+                    <th className="px-3.5 py-2.5 text-right">Aksi</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100">
+                  {state.subjects.length === 0 ? (
+                    <tr>
+                      <td colSpan={3} className="px-3.5 py-6 text-center text-xs text-slate-500">
+                        Belum ada mata pelajaran terdaftar.
+                      </td>
+                    </tr>
+                  ) : (
+                    state.subjects.map((sub) => (
+                      <tr key={sub.id} className="hover:bg-slate-50/70">
+                        <td className="px-3.5 py-2.5 font-mono text-xs text-slate-600 whitespace-nowrap">
+                          {sub.code}
+                        </td>
+                        <td className="px-3.5 py-2.5">
+                          <p className="font-medium text-slate-900">{sub.name}</p>
+                          {sub.description && (
+                            <p className="text-xs text-slate-500 line-clamp-1">{sub.description}</p>
+                          )}
+                        </td>
+                        <td className="px-3.5 py-2.5 text-right">
+                          <button
+                            type="button"
+                            onClick={() => handleDeleteSubject(sub)}
+                            aria-label={`Hapus mata pelajaran ${sub.name}`}
+                            className="p-1.5 rounded-md text-slate-400 hover:bg-red-50 hover:text-red-700 cursor-pointer"
+                          >
+                            <Trash2 className="h-4 w-4" aria-hidden="true" />
+                          </button>
+                        </td>
+                      </tr>
+                    ))
+                  )}
+                </tbody>
+              </table>
+            </div>
           </section>
         </div>
 
-        {/* Penugasan Guru */}
+        {/* Penugasan Guru (Tabel: Kelas, Mata Pelajaran, Guru) */}
         <section className="bg-white border border-slate-200 rounded-xl p-5 space-y-4">
-          <h2 className="text-base font-semibold text-slate-900">Penugasan Guru ke Mata Pelajaran & Kelas</h2>
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div>
+              <h2 className="text-base font-semibold text-slate-900">
+                Penugasan Guru ke Kelas & Mata Pelajaran
+              </h2>
+              <p className="text-xs text-slate-500 mt-0.5">
+                Tabel pemetaan kelas, mata pelajaran, dan guru pengampu.
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={handleExportAssignmentsCsv}
+              disabled={filteredAssignmentRows.length === 0}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3.5 py-1.5 text-xs font-medium text-slate-800 hover:bg-slate-50 disabled:opacity-50 cursor-pointer whitespace-nowrap shrink-0"
+            >
+              <Download className="h-3.5 w-3.5" aria-hidden="true" />
+              <span>Unduh CSV</span>
+            </button>
+          </div>
+
           <form onSubmit={handleAddAssignment} className="grid grid-cols-1 sm:grid-cols-4 gap-3">
             <select
-              value={assignmentForm.teacherId}
-              onChange={(e) => setAssignmentForm({ ...assignmentForm, teacherId: e.target.value })}
-              aria-label="Pilih guru"
+              value={assignmentForm.classId}
+              onChange={(e) => setAssignmentForm({ ...assignmentForm, classId: e.target.value })}
+              aria-label="Pilih kelas"
               className="rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm focus:border-teal-700 focus:outline-none"
             >
-              {teachers.map((t) => (
-                <option key={t.id} value={t.id}>{t.name}</option>
+              <option value="">Pilih kelas...</option>
+              {state.classes.map((c) => (
+                <option key={c.id} value={c.id}>Kelas {c.name}</option>
               ))}
             </select>
             <select
@@ -1332,18 +1697,20 @@ export function SuperAdminView({
               aria-label="Pilih mata pelajaran"
               className="rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm focus:border-teal-700 focus:outline-none"
             >
+              <option value="">Pilih mata pelajaran...</option>
               {state.subjects.map((s) => (
                 <option key={s.id} value={s.id}>{s.name}</option>
               ))}
             </select>
             <select
-              value={assignmentForm.classId}
-              onChange={(e) => setAssignmentForm({ ...assignmentForm, classId: e.target.value })}
-              aria-label="Pilih kelas"
+              value={assignmentForm.teacherId}
+              onChange={(e) => setAssignmentForm({ ...assignmentForm, teacherId: e.target.value })}
+              aria-label="Pilih guru"
               className="rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm focus:border-teal-700 focus:outline-none"
             >
-              {state.classes.map((c) => (
-                <option key={c.id} value={c.id}>Kelas {c.name}</option>
+              <option value="">Pilih guru...</option>
+              {teachers.map((t) => (
+                <option key={t.id} value={t.id}>{t.name}</option>
               ))}
             </select>
             <button
@@ -1354,33 +1721,94 @@ export function SuperAdminView({
             </button>
           </form>
 
-          <div className="overflow-x-auto border-t border-slate-100">
-            <table className="w-full text-sm text-left min-w-[560px]">
-              <thead className="text-xs font-medium text-slate-500 border-b border-slate-100">
+          {/* Filter tabel penugasan */}
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 pt-1">
+            <select
+              aria-label="Filter kelas pada tabel penugasan guru"
+              value={assignmentClassFilter}
+              onChange={(e) => setAssignmentClassFilter(e.target.value)}
+              className="rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 focus:border-teal-700 focus:outline-none w-fit"
+            >
+              <option value="all">Semua Kelas ({assignmentRows.length})</option>
+              {state.classes.map((cls) => (
+                <option key={cls.id} value={cls.id}>Kelas {cls.name}</option>
+              ))}
+            </select>
+
+            <div className="relative w-full sm:w-72">
+              <Search
+                className="absolute left-3 top-1/2 -translate-y-1/2 h-3.5 w-3.5 text-slate-400"
+                aria-hidden="true"
+              />
+              <input
+                type="text"
+                value={assignmentSearch}
+                onChange={(e) => setAssignmentSearch(e.target.value)}
+                placeholder="Cari kelas, mapel, atau guru..."
+                aria-label="Cari penugasan guru"
+                className="w-full rounded-lg border border-slate-300 bg-white pl-8 pr-8 py-1.5 text-xs focus:border-teal-700 focus:outline-none"
+              />
+              {assignmentSearch && (
+                <button
+                  type="button"
+                  onClick={() => setAssignmentSearch('')}
+                  aria-label="Bersihkan pencarian penugasan"
+                  className="absolute right-2 top-1/2 -translate-y-1/2 rounded p-0.5 text-slate-400 hover:bg-slate-100 hover:text-slate-700 cursor-pointer"
+                >
+                  <X className="h-3.5 w-3.5" aria-hidden="true" />
+                </button>
+              )}
+            </div>
+          </div>
+
+          <div className="overflow-x-auto border border-slate-200 rounded-lg">
+            <table className="w-full text-sm text-left min-w-[600px]">
+              <thead className="border-b border-slate-200 bg-slate-50 text-xs font-medium text-slate-600">
                 <tr>
-                  <th className="py-2.5 pr-4">Guru Pengampu</th>
-                  <th className="py-2.5 pr-4">Mata Pelajaran</th>
-                  <th className="py-2.5 pr-4">Kelas</th>
-                  <th className="py-2.5 text-right">Aksi</th>
+                  <th className="px-4 py-3">Kelas</th>
+                  <th className="px-4 py-3">Mata Pelajaran</th>
+                  <th className="px-4 py-3">Guru</th>
+                  <th className="px-4 py-3 text-right">Aksi</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100">
-                {state.teacherAssignments.map((ta) => {
-                  const teacher = teachers.find((t) => t.id === ta.teacherId);
-                  const subject = state.subjects.find((s) => s.id === ta.subjectId);
-                  const cls = state.classes.find((c) => c.id === ta.classId);
-                  return (
-                    <tr key={ta.id}>
-                      <td className="py-2.5 pr-4 font-medium text-slate-900">{teacher?.name ?? '—'}</td>
-                      <td className="py-2.5 pr-4 text-slate-700">{subject?.name ?? '—'}</td>
-                      <td className="py-2.5 pr-4 text-slate-700">Kelas {cls?.name ?? '—'}</td>
-                      <td className="py-2.5 text-right">
+                {filteredAssignmentRows.length === 0 ? (
+                  <tr>
+                    <td colSpan={4} className="px-4 py-8 text-center text-xs text-slate-500">
+                      {assignmentRows.length === 0
+                        ? 'Belum ada penugasan guru. Pilih kelas, mata pelajaran, dan guru di atas.'
+                        : 'Tidak ada penugasan yang cocok dengan filter atau pencarian.'}
+                    </td>
+                  </tr>
+                ) : (
+                  filteredAssignmentRows.map((row) => (
+                    <tr key={row.id} className="hover:bg-slate-50/70">
+                      <td className="px-4 py-3 font-medium text-slate-900 whitespace-nowrap">
+                        Kelas {row.className}
+                      </td>
+                      <td className="px-4 py-3 text-slate-700">
+                        <span className="font-medium text-slate-800">{row.subjectName}</span>
+                        {row.subjectCode && (
+                          <span className="ml-1.5 font-mono text-xs text-slate-400">
+                            ({row.subjectCode})
+                          </span>
+                        )}
+                      </td>
+                      <td className="px-4 py-3 text-slate-800">
+                        <span className="font-medium">{row.teacherName}</span>
+                        {row.teacherNip && (
+                          <span className="ml-1.5 font-mono text-xs text-slate-400 tabular-nums">
+                            · {row.teacherNip}
+                          </span>
+                        )}
+                      </td>
+                      <td className="px-4 py-3 text-right whitespace-nowrap">
                         <button
                           type="button"
                           onClick={() => {
                             onUpdateState((prev) => ({
                               ...prev,
-                              teacherAssignments: prev.teacherAssignments.filter((x) => x.id !== ta.id),
+                              teacherAssignments: prev.teacherAssignments.filter((x) => x.id !== row.id),
                             }));
                             onNotify('Penugasan guru dihapus.');
                           }}
@@ -1390,83 +1818,91 @@ export function SuperAdminView({
                         </button>
                       </td>
                     </tr>
-                  );
-                })}
+                  ))
+                )}
               </tbody>
             </table>
           </div>
         </section>
+
+        {showPromotionModal && (
+          <ClassPromotionModal
+            classes={state.classes}
+            config={state.config}
+            onConfirm={handleConfirmPromotion}
+            onClose={() => setShowPromotionModal(false)}
+          />
+        )}
       </div>
     );
   }
 
-  // === Tab: relations (Pemetaan Orang Tua - Siswa) ===
+  if (activeTab === 'homeroom') {
+    return <HomeroomPanel state={state} onNotify={onNotify} />;
+  }
+
+  if (activeTab === 'calendar') {
+    const adminUser =
+      (currentAdminId ? state.users.find((u) => u.id === currentAdminId) : undefined) ??
+      state.users.find((u) => u.role === 'super_admin');
+    if (!adminUser) return null;
+    return (
+      <EducationCalendarPanel
+        currentUser={adminUser}
+        state={state}
+        onUpdateState={onUpdateState}
+        onNotify={onNotify}
+      />
+    );
+  }
+
+  if (activeTab === 'announcements') {
+    const adminUser =
+      (currentAdminId ? state.users.find((u) => u.id === currentAdminId) : undefined) ??
+      state.users.find((u) => u.role === 'super_admin');
+    if (!adminUser) return null;
+    return (
+      <AnnouncementsPanel
+        currentUser={adminUser}
+        state={state}
+        onUpdateState={onUpdateState}
+        onNotify={onNotify}
+      />
+    );
+  }
+
+  if (activeTab === 'backup') {
+    return (
+      <BackupRestorePanel
+        state={state}
+        onRestoreState={(nextState) => onUpdateState(() => nextState)}
+        onResetAllData={() =>
+          onUpdateState((prev) => buildResetLMSState(prev, currentAdminId))
+        }
+        onNotify={onNotify}
+      />
+    );
+  }
+
+  if (activeTab === 'updates') {
+    return (
+      <SystemVersionPanel
+        state={state}
+        onUpdateState={onUpdateState}
+        onNotify={onNotify}
+        cloudMode={cloudMode}
+        isCloudBusy={isCloudBusy}
+        onPushAllToCloud={onPushAllToCloud}
+        onPullFromCloud={onPullFromCloud}
+      />
+    );
+  }
+
   return (
-    <div className="space-y-6">
-      <div>
-        <h1 className="text-2xl font-semibold tracking-tight text-slate-900">
-          Pemetaan Relasi Orang Tua & Siswa
-        </h1>
-        <p className="mt-1 text-sm text-slate-600">
-          Tentukan siswa (anak) mana saja yang dapat dipantau oleh setiap akun Orang Tua.
-        </p>
-      </div>
-
-      <div className="space-y-4">
-        {parents.length === 0 ? (
-          <div className="bg-white border border-slate-200 rounded-xl p-8 text-center text-sm text-slate-500">
-            Belum ada akun Orang Tua terdaftar. Tambahkan terlebih dahulu di menu Manajemen Akun.
-          </div>
-        ) : (
-          parents.map((parent) => {
-            const linkedIds = parent.linkedStudentIds ?? [];
-            return (
-              <section key={parent.id} className="bg-white border border-slate-200 rounded-xl p-5">
-                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 pb-4 border-b border-slate-100">
-                  <div>
-                    <h2 className="text-base font-semibold text-slate-900">{parent.name}</h2>
-                    <p className="text-xs text-slate-500">
-                      {parent.email} · {linkedIds.length} anak tertaut
-                    </p>
-                  </div>
-                </div>
-
-                <div className="pt-4 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
-                  {students.map((student) => {
-                    const cls = state.classes.find((c) => c.id === student.classId);
-                    const checked = linkedIds.includes(student.id);
-                    return (
-                      <label
-                        key={student.id}
-                        className={`flex items-start gap-2.5 rounded-lg border px-3.5 py-3 cursor-pointer transition-colors ${
-                          checked
-                            ? 'border-teal-600 bg-teal-50/50'
-                            : 'border-slate-200 hover:bg-slate-50'
-                        }`}
-                      >
-                        <input
-                          type="checkbox"
-                          checked={checked}
-                          onChange={() => handleToggleParentStudentLink(parent.id, student.id)}
-                          className="mt-0.5 h-4 w-4 rounded border-slate-300 accent-teal-700"
-                        />
-                        <span className="min-w-0">
-                          <span className="block text-sm font-medium text-slate-900 truncate">
-                            {student.name}
-                          </span>
-                          <span className="block text-xs text-slate-500 tabular-nums">
-                            Kelas {cls?.name ?? '—'} · NISN {student.identifier}
-                          </span>
-                        </span>
-                      </label>
-                    );
-                  })}
-                </div>
-              </section>
-            );
-          })
-        )}
-      </div>
-    </div>
+    <ParentRelationsTablePanel
+      state={state}
+      onToggleParentStudentLink={handleToggleParentStudentLink}
+      onNotify={onNotify}
+    />
   );
 }

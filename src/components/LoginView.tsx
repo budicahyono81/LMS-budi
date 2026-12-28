@@ -1,96 +1,64 @@
 import { useState, type FormEvent } from 'react';
-import {
-  ArrowRight,
-  BarChart3,
-  BookOpen,
-  Eye,
-  EyeOff,
-  GraduationCap,
-  ShieldCheck,
-  Users,
-} from 'lucide-react';
-import type { SchoolConfig, UserAccount, UserRole } from '../types/lms';
-import { DEFAULT_USER_PASSWORD, ROLE_LABELS } from '../utils/lmsLogic';
+import { ArrowRight, Eye, EyeOff, Lock } from 'lucide-react';
+import type { SchoolConfig } from '../types/lms';
 import { SchoolLogo } from './SchoolLogo';
+import { SMP_STUDENT_BANNER_IMG } from '../utils/subjectVisuals';
 
 interface LoginViewProps {
   config: SchoolConfig;
-  users: UserAccount[];
   onLogin: (identifier: string, password: string) => { ok: boolean; error?: string };
-  onQuickSwitchRole: (role: UserRole) => void;
+  onGoogleLogin?: () => Promise<{ ok: boolean; error?: string }>;
 }
 
-const ROLE_CARDS: Array<{
-  role: UserRole;
-  description: string;
-  Icon: typeof ShieldCheck;
-}> = [
-  {
-    role: 'super_admin',
-    description: 'Konfigurasi sekolah, akun, kelas, dan relasi',
-    Icon: ShieldCheck,
-  },
-  {
-    role: 'kepala_sekolah',
-    description: 'Monitoring KPI read-only dan ekspor laporan',
-    Icon: BarChart3,
-  },
-  {
-    role: 'guru',
-    description: 'Pertemuan tautan, penilaian, dan unduh CSV',
-    Icon: BookOpen,
-  },
-  {
-    role: 'siswa',
-    description: 'Kunci pertemuan berjenjang & tugas URL',
-    Icon: GraduationCap,
-  },
-  {
-    role: 'orang_tua',
-    description: 'Pantau presensi, tugas, dan nilai anak',
-    Icon: Users,
-  },
-];
-
-export function LoginView({
-  config,
-  users,
-  onLogin,
-  onQuickSwitchRole,
-}: LoginViewProps) {
+export function LoginView({ config, onLogin, onGoogleLogin }: LoginViewProps) {
   const [identifier, setIdentifier] = useState('');
   const [password, setPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
   const [error, setError] = useState('');
+  const [isGoogleLoading, setIsGoogleLoading] = useState(false);
   const [heroError, setHeroError] = useState(false);
 
   const handleSubmit = (event: FormEvent) => {
     event.preventDefault();
     const res = onLogin(identifier, password);
     if (!res.ok) {
-      setError(res.error ?? 'Username/email atau kata sandi tidak sesuai.');
+      setError(res.error ?? 'Email atau kata sandi tidak sesuai.');
       return;
     }
     setError('');
   };
 
+  const handleGoogleSignIn = async () => {
+    if (!onGoogleLogin || isGoogleLoading) return;
+    setError('');
+    setIsGoogleLoading(true);
+    try {
+      const res = await onGoogleLogin();
+      if (!res.ok && res.error) {
+        setError(res.error);
+      }
+    } finally {
+      setIsGoogleLoading(false);
+    }
+  };
+
   return (
-    <div className="min-h-screen bg-[#F6F7F8] flex flex-col lg:grid lg:grid-cols-12">
-      {/* Kolom kiri: visual sekolah */}
+    <div className="min-h-screen bg-[#F4F7FB] flex flex-col lg:grid lg:grid-cols-12">
+      {/* Kolom kiri: visual sekolah SMP */}
       <div className="relative hidden lg:flex lg:col-span-6 xl:col-span-7 flex-col justify-between overflow-hidden bg-slate-900">
         {!heroError ? (
           <img
-            src="/src/assets/images/login_school_hero_1797695428891.jpg"
-            alt="Ruang perpustakaan dan belajar modern siswa SMP"
+            src={SMP_STUDENT_BANNER_IMG}
+            alt="Siswa SMP belajar bersama di perpustakaan sekolah modern"
             referrerPolicy="no-referrer"
             onError={() => setHeroError(true)}
             className="absolute inset-0 h-full w-full object-cover"
           />
         ) : (
-          <div className="absolute inset-0 bg-gradient-to-br from-[#0F766E] via-slate-900 to-slate-950" />
+          <div className="absolute inset-0 bg-gradient-to-br from-[#1D4ED8] via-slate-900 to-teal-900" />
         )}
         <div
-          className="absolute inset-0 bg-gradient-to-t from-slate-950/90 via-slate-950/40 to-slate-950/25"
+          className="absolute inset-0 bg-gradient-to-t from-slate-950/90 via-slate-950/45 to-blue-950/35"
           aria-hidden="true"
         />
 
@@ -99,65 +67,87 @@ export function LoginView({
             <SchoolLogo
               logoUrl={config.schoolLogoUrl}
               schoolName={config.schoolName}
-              sizeClass="h-8 w-8"
-              iconClassName="h-5 w-5 text-teal-300"
+              sizeClass="h-9 w-9"
+              iconClassName="h-5 w-5 text-sky-300"
             />
-            <span className="text-base font-semibold tracking-tight whitespace-nowrap">
+            <span className="font-display text-lg font-semibold tracking-tight whitespace-nowrap">
               LMS Sekolah Ringan
             </span>
           </div>
         </div>
 
         <div className="relative z-10 p-10 xl:p-14 max-w-2xl">
-          <p className="text-sm font-medium text-teal-200 mb-3">
+          <p className="text-sm font-medium text-sky-200 mb-3">
             {config.schoolName} · TA {config.academicYear} · Semester {config.activeSemester}
           </p>
-          <h1 className="text-3xl xl:text-4xl font-semibold tracking-tight text-white leading-tight [text-wrap:balance]">
-            Pembelajaran sekolah terstruktur, cepat, dan hemat kuota berbasis tautan.
+          <h1 className="font-display text-3xl xl:text-4xl font-semibold tracking-tight text-white leading-tight [text-wrap:balance]">
+            Belajar lebih seru, terstruktur, dan ringan untuk siswa SMP.
           </h1>
-          <p className="mt-4 text-base text-slate-200 leading-relaxed max-w-xl">
-            Tanpa unggahan berkas berat. Seluruh materi, tugas, kuis, dan diskusi berlangsung ringan melalui tautan eksternal tervalidasi dengan alur pertemuan berjenjang.
+          <p className="mt-4 text-base text-slate-100 leading-relaxed max-w-xl">
+            Materi, tugas, kuis, hingga diskusi tanya jawab langsung dengan guru — semua hemat kuota berbasis tautan dengan alur pertemuan berjenjang.
           </p>
         </div>
       </div>
 
-      {/* Kolom kanan: form login & quick demo role switcher */}
-      <main className="flex-1 lg:col-span-6 xl:col-span-5 flex flex-col justify-center px-5 py-8 sm:px-10 lg:px-10 bg-white">
-        <div className="w-full max-w-lg mx-auto">
-          <div className="lg:hidden flex items-center gap-2 text-slate-900 mb-6">
+      {/* Kolom kanan: form login resmi */}
+      <main className="flex-1 lg:col-span-6 xl:col-span-5 flex flex-col justify-center px-5 py-10 sm:px-10 lg:px-12 bg-white">
+        <div className="w-full max-w-md mx-auto">
+          <div className="lg:hidden flex items-center gap-2 text-slate-900 mb-8">
             <SchoolLogo
               logoUrl={config.schoolLogoUrl}
               schoolName={config.schoolName}
-              sizeClass="h-7 w-7"
-              iconClassName="h-5 w-5 text-teal-700"
+              sizeClass="h-8 w-8"
+              iconClassName="h-5 w-5 text-blue-700"
             />
-            <span className="text-base font-semibold tracking-tight">LMS Sekolah Ringan</span>
+            <span className="font-display text-base font-semibold tracking-tight">LMS Sekolah Ringan</span>
+          </div>
+
+          <div className="hidden lg:flex items-center gap-3 mb-6">
+            <div className="flex h-11 w-11 items-center justify-center rounded-xl border border-slate-200 bg-blue-50/70">
+              <SchoolLogo
+                logoUrl={config.schoolLogoUrl}
+                schoolName={config.schoolName}
+                sizeClass="h-8 w-8"
+                iconClassName="h-5 w-5 text-blue-700"
+              />
+            </div>
+            <div className="min-w-0">
+              <p className="text-sm font-semibold text-slate-900 truncate">{config.schoolName}</p>
+              <p className="text-xs text-slate-500 font-mono tabular-nums">
+                NPSN {config.npsn || '—'}
+              </p>
+            </div>
           </div>
 
           <h2 className="text-2xl font-semibold tracking-tight text-slate-900">
             Masuk ke portal sekolah
           </h2>
           <p className="mt-1.5 text-sm text-slate-600">
-            {config.schoolName} · Semester {config.activeSemester} {config.academicYear}
+            Semester {config.activeSemester} · Tahun Ajaran {config.academicYear}
           </p>
 
-          <form onSubmit={handleSubmit} className="mt-6 space-y-4" noValidate>
+          <form onSubmit={handleSubmit} className="mt-7 space-y-4" noValidate>
             <div>
               <label htmlFor="login-identifier" className="block text-sm font-medium text-slate-800 mb-1.5">
-                Username / Email / NIP-NISN
+                Email Terdaftar
               </label>
               <input
                 id="login-identifier"
                 type="text"
+                inputMode="email"
                 value={identifier}
                 onChange={(e) => {
                   setIdentifier(e.target.value);
                   if (error) setError('');
                 }}
-                placeholder="Contoh: budi atau budi.cahyono@guru..."
-                autoComplete="username"
-                className="w-full rounded-lg border border-slate-300 bg-white px-3.5 py-2.5 text-sm text-slate-900 placeholder:text-slate-400 focus:border-teal-700 focus:outline-none focus:ring-2 focus:ring-teal-700/20"
+                placeholder="nama@sekolah.sch.id"
+                autoComplete="email"
+                autoFocus
+                className="w-full rounded-xl border border-slate-300 bg-white px-3.5 py-2.5 text-sm text-slate-900 placeholder:text-slate-400 focus:border-blue-600 focus:outline-none focus:ring-2 focus:ring-blue-600/20"
               />
+              <p className="mt-1.5 text-xs text-slate-500">
+                Guru, Siswa, dan Orang Tua masuk menggunakan email yang didaftarkan sekolah.
+              </p>
             </div>
 
             <div>
@@ -175,7 +165,7 @@ export function LoginView({
                   }}
                   placeholder="Masukkan kata sandi akun Anda"
                   autoComplete="current-password"
-                  className="w-full rounded-lg border border-slate-300 bg-white px-3.5 py-2.5 pr-10 text-sm text-slate-900 placeholder:text-slate-400 focus:border-teal-700 focus:outline-none focus:ring-2 focus:ring-teal-700/20"
+                  className="w-full rounded-xl border border-slate-300 bg-white px-3.5 py-2.5 pr-10 text-sm text-slate-900 placeholder:text-slate-400 focus:border-blue-600 focus:outline-none focus:ring-2 focus:ring-blue-600/20"
                 />
                 <button
                   type="button"
@@ -200,56 +190,59 @@ export function LoginView({
 
             <button
               type="submit"
-              className="w-full inline-flex items-center justify-center gap-2 rounded-lg bg-[#0F766E] px-4 py-2.5 text-sm font-medium text-white hover:bg-[#115E59] transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal-700 focus-visible:ring-offset-2"
+              className="w-full inline-flex items-center justify-center gap-2 rounded-xl bg-[#1D4ED8] px-4 py-2.5 text-sm font-medium text-white hover:bg-[#1E40AF] transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-700 focus-visible:ring-offset-2"
             >
               <span>Masuk</span>
               <ArrowRight className="h-4 w-4" aria-hidden="true" />
             </button>
-
-            <p className="text-[11px] text-slate-500 text-center">
-              Akun awal demo: username <span className="font-mono text-slate-700">admin</span>, <span className="font-mono text-slate-700">kepsek</span>, <span className="font-mono text-slate-700">budi</span>, <span className="font-mono text-slate-700">nadia</span>, <span className="font-mono text-slate-700">hendra</span> · sandi: <span className="font-mono text-slate-700">{DEFAULT_USER_PASSWORD}</span>
-            </p>
           </form>
 
-          <div className="my-7 flex items-center gap-3 text-xs text-slate-500">
-            <span className="h-px flex-1 bg-slate-200" aria-hidden="true" />
-            <span>Quick Demo Role Switcher</span>
-            <span className="h-px flex-1 bg-slate-200" aria-hidden="true" />
-          </div>
+          {onGoogleLogin && (
+            <div className="mt-5">
+              <div className="relative flex items-center py-2">
+                <div className="flex-grow border-t border-slate-200" />
+                <span className="shrink-0 mx-3 text-xs font-medium text-slate-400">atau</span>
+                <div className="flex-grow border-t border-slate-200" />
+              </div>
 
-          <section aria-label="Pilih peran demo cepat" className="divide-y divide-slate-200 border border-slate-200 rounded-lg overflow-hidden">
-            {ROLE_CARDS.map(({ role, description, Icon }) => {
-              const sampleUser = users.find((u) => u.role === role && u.active);
-              return (
-                <button
-                  key={role}
-                  type="button"
-                  onClick={() => onQuickSwitchRole(role)}
-                  className="w-full flex items-center gap-3.5 px-4 py-3 text-left bg-white hover:bg-teal-50/60 transition-colors cursor-pointer focus-visible:outline-none focus-visible:bg-teal-50"
-                >
-                  <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-slate-100 text-teal-700">
-                    <Icon className="h-4 w-4" aria-hidden="true" />
-                  </span>
-                  <span className="min-w-0 flex-1">
-                    <span className="flex items-center justify-between gap-2">
-                      <span className="text-sm font-semibold text-slate-900">
-                        {ROLE_LABELS[role]}
-                      </span>
-                      {sampleUser && (
-                        <span className="text-xs text-slate-500 truncate max-w-[200px]">
-                          {sampleUser.name}
-                        </span>
-                      )}
-                    </span>
-                    <span className="block text-xs text-slate-500 truncate mt-0.5">
-                      {description}
-                    </span>
-                  </span>
-                  <ArrowRight className="h-4 w-4 text-slate-400 shrink-0" aria-hidden="true" />
-                </button>
-              );
-            })}
-          </section>
+              <button
+                type="button"
+                disabled={isGoogleLoading}
+                onClick={handleGoogleSignIn}
+                className="mt-2 w-full inline-flex items-center justify-center gap-2.5 rounded-xl border border-slate-300 bg-white px-4 py-2.5 text-sm font-medium text-slate-800 hover:bg-slate-50 transition-colors disabled:opacity-60 disabled:cursor-wait cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-600 focus-visible:ring-offset-2"
+              >
+                <svg className="h-4 w-4 shrink-0" viewBox="0 0 24 24" aria-hidden="true">
+                  <path
+                    fill="#4285F4"
+                    d="M23.745 12.27c0-.7-.06-1.4-.19-2.07H12v4.51h6.6c-.29 1.52-1.14 2.82-2.4 3.68v3.05h3.88c2.27-2.09 3.665-5.17 3.665-9.17z"
+                  />
+                  <path
+                    fill="#34A853"
+                    d="M12 24c3.24 0 5.95-1.08 7.93-2.91l-3.88-3.05c-1.08.72-2.45 1.16-4.05 1.16-3.12 0-5.77-2.11-6.72-4.96H1.29v3.14C3.26 21.3 7.31 24 12 24z"
+                  />
+                  <path
+                    fill="#FBBC05"
+                    d="M5.28 14.24c-.24-.72-.38-1.49-.38-2.24s.14-1.52.38-2.24V6.62H1.29C.47 8.24 0 10.06 0 12s.47 3.76 1.29 5.38l3.99-3.14z"
+                  />
+                  <path
+                    fill="#EA4335"
+                    d="M12 4.75c1.77 0 3.35.61 4.6 1.8l3.42-3.42C17.95 1.19 15.24 0 12 0 7.31 0 3.26 2.7 1.29 6.62l3.99 3.14c.95-2.85 3.6-4.96 6.72-4.96z"
+                  />
+                </svg>
+                <span>{isGoogleLoading ? 'Menghubungkan akun Google...' : 'Masuk dengan Akun Google'}</span>
+              </button>
+              <p className="mt-2 text-center text-[11px] text-slate-500">
+                Gunakan akun Google resmi untuk sinkronisasi data cloud lintas perangkat.
+              </p>
+            </div>
+          )}
+
+          <div className="mt-8 pt-6 border-t border-slate-200 flex items-start gap-2.5 text-xs text-slate-500 leading-relaxed">
+            <Lock className="h-4 w-4 text-slate-400 shrink-0 mt-0.5" aria-hidden="true" />
+            <p>
+              Akses hanya untuk akun resmi yang terdaftar oleh Admin Sekolah (Guru, Siswa, Orang Tua, Kepala Sekolah, dan Administrator). Hubungi operator sekolah apabila Anda lupa kata sandi atau belum menerima akun.
+            </p>
+          </div>
         </div>
       </main>
     </div>

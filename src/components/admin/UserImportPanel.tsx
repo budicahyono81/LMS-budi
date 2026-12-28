@@ -3,6 +3,7 @@ import {
   AlertCircle,
   CheckCircle2,
   Copy,
+  Download,
   FileSpreadsheet,
   RefreshCw,
   X,
@@ -12,7 +13,8 @@ import {
   DEFAULT_USER_PASSWORD,
   ROLE_LABELS,
   buildCsvContent,
-  buildUserImportTemplate,
+  buildUserImportTemplateData,
+  buildUserImportTemplateTsv,
   createId,
   generateTemporaryPassword,
   parseUserImportText,
@@ -48,6 +50,7 @@ export function UserImportPanel({
   const [importRole, setImportRole] = useState<ImportableUserRole>('guru');
   const [rawText, setRawText] = useState('');
   const [defaultPassword, setDefaultPassword] = useState(DEFAULT_USER_PASSWORD);
+  const [isDownloadingExcel, setIsDownloadingExcel] = useState(false);
   const [lastImportedCreds, setLastImportedCreds] = useState<ImportedCredentialRow[]>([]);
 
   const trimmedDefaultPassword = defaultPassword.trim();
@@ -59,8 +62,13 @@ export function UserImportPanel({
     [rawText, importRole, existingUsers, classes, defaultPassword]
   );
 
-  const templateText = useMemo(
-    () => buildUserImportTemplate(importRole, classes),
+  const templateData = useMemo(
+    () => buildUserImportTemplateData(importRole, classes),
+    [importRole, classes]
+  );
+
+  const templateTsv = useMemo(
+    () => buildUserImportTemplateTsv(importRole, classes),
     [importRole, classes]
   );
 
@@ -71,27 +79,78 @@ export function UserImportPanel({
   };
 
   const handleUseExample = () => {
-    setRawText(templateText);
+    setRawText(templateTsv);
     setLastImportedCreds([]);
   };
 
   const handleCopyTemplate = async () => {
     try {
-      await navigator.clipboard.writeText(templateText);
-      onNotify(`Template CSV ${ROLE_LABELS[importRole]} disalin.`);
+      await navigator.clipboard.writeText(templateTsv);
+      onNotify(`Format kolom Excel (${ROLE_LABELS[importRole]}) berhasil disalin.`);
     } catch {
-      onNotify('Tidak dapat menyalin otomatis. Gunakan tombol Gunakan Contoh.', 'info');
+      onNotify('Tidak dapat menyalin otomatis. Gunakan tombol Gunakan Contoh atau Unduh Excel.', 'info');
+    }
+  };
+
+  const handleDownloadExcelTemplate = async () => {
+    setIsDownloadingExcel(true);
+    try {
+      const XLSX = await import('xlsx');
+      const workbook = XLSX.utils.book_new();
+      const sheetName = `Template_${importRole === 'orang_tua' ? 'OrangTua' : ROLE_LABELS[importRole]}`;
+      const worksheet = XLSX.utils.aoa_to_sheet([templateData.headers, ...templateData.rows]);
+      worksheet['!cols'] = templateData.headers.map((header) => {
+        if (header === 'nama') return { wch: 24 };
+        if (header === 'email') return { wch: 30 };
+        if (header === 'nip' || header === 'nis_atau_email_anak') return { wch: 24 };
+        if (header === 'nis' || header === 'id_wali') return { wch: 16 };
+        if (header === 'kelas') return { wch: 14 };
+        return { wch: 16 };
+      });
+      XLSX.utils.book_append_sheet(workbook, worksheet, sheetName);
+
+      const guideRows: string[][] = [
+        ['Petunjuk Pengisian Template Import Akun', 'Keterangan'],
+        ['Langkah 1', `Isi data ${ROLE_LABELS[importRole]} pada sheet "${sheetName}" mulai baris ke-2.`],
+        ['Langkah 2', 'Hapus atau timpa 2 baris contoh dengan data asli sekolah.'],
+        ['Langkah 3', 'Blok seluruh baris data (boleh beserta baris judul kolom), tekan Ctrl+C, lalu tempel (Ctrl+V) ke kotak format kolom di menu Import Akun Massal.'],
+        ['Login Email', 'Guru, Siswa, dan Orang Tua wajib masuk ke portal menggunakan alamat email yang didaftarkan pada kolom "email".'],
+        ['Kolom password', 'Bersifat opsional. Jika dikosongkan, sistem otomatis memakai Kata Sandi Default Import. Minimal 6 karakter.'],
+      ];
+      if (importRole === 'siswa') {
+        guideRows.push([
+          'Kelas Tersedia',
+          classes.length > 0 ? classes.map((c) => c.name).join(', ') : 'Belum ada kelas terdaftar',
+        ]);
+      } else if (importRole === 'orang_tua') {
+        guideRows.push([
+          'Relasi Anak',
+          'Isi NIS atau email siswa yang sudah terdaftar. Untuk lebih dari 1 anak, pisahkan dengan tanda | (contoh: 2408001|2408002).',
+        ]);
+      } else {
+        guideRows.push(['Kolom nip', 'Masukkan NIP atau kode identitas unik guru tanpa spasi ganda.']);
+      }
+      const guideSheet = XLSX.utils.aoa_to_sheet(guideRows);
+      guideSheet['!cols'] = [{ wch: 34 }, { wch: 76 }];
+      XLSX.utils.book_append_sheet(workbook, guideSheet, 'Petunjuk');
+
+      const filename = `template-import-akun-${importRole}.xlsx`;
+      XLSX.writeFile(workbook, filename);
+      onNotify(`Template Excel "${filename}" berhasil diunduh.`);
+    } catch {
+      onNotify('Gagal membuat file Excel. Coba gunakan tombol Salin Format Kolom.', 'error');
+    } finally {
+      setIsDownloadingExcel(false);
     }
   };
 
   const handleCopyCredentials = async () => {
     if (lastImportedCreds.length === 0) return;
     const csv = buildCsvContent(
-      ['Nama', 'Peran', 'Username', 'Email', 'ID/NIP/NISN', 'Password'],
+      ['Nama', 'Peran', 'Email Login', 'ID/NIP/NIS', 'Password'],
       lastImportedCreds.map((c) => [
         c.name,
         c.roleLabel,
-        c.username,
         c.email,
         c.identifier,
         c.password,
@@ -99,7 +158,7 @@ export function UserImportPanel({
     ).replace(/^\uFEFF/, '');
     try {
       await navigator.clipboard.writeText(csv);
-      onNotify('Daftar username & password hasil import disalin ke clipboard.');
+      onNotify('Daftar email login & password hasil import disalin ke clipboard.');
     } catch {
       onNotify('Salin kredensial secara manual dari tabel ringkasan.', 'info');
     }
@@ -145,12 +204,16 @@ export function UserImportPanel({
     setRawText('');
   };
 
-  const formatHint =
-    importRole === 'guru'
-      ? 'nama, email, nip, password (opsional)'
-      : importRole === 'siswa'
-        ? `nama, email, nisn, kelas, password (tersedia: ${classes.map((c) => c.name).join(', ') || '—'})`
-        : 'nama, email, id_wali, nisn_atau_email_anak, password (opsional)';
+  const columnDescriptions: Record<string, string> = {
+    nama: 'Nama lengkap',
+    email: 'Wajib untuk login',
+    nip: 'NIP / ID unik guru',
+    nis: 'NIS unik siswa',
+    kelas: classes.length > 0 ? classes.map((c) => c.name).join(', ') : 'Nama kelas',
+    id_wali: 'Kode unik wali',
+    nis_atau_email_anak: 'NIS / email siswa (opsional)',
+    password: 'Opsional (min. 6)',
+  };
 
   return (
     <section
@@ -161,10 +224,10 @@ export function UserImportPanel({
         <div>
           <h2 className="text-base font-semibold text-slate-900 inline-flex items-center gap-2">
             <FileSpreadsheet className="h-4 w-4 text-teal-700" aria-hidden="true" />
-            <span>Import Akun Massal (Tempel Data CSV / Excel)</span>
+            <span>Import Akun Massal (Template Excel → Tempel Kolom)</span>
           </h2>
           <p className="mt-0.5 text-xs text-slate-600">
-            Ringan tanpa unggah berkas: cukup tempel baris CSV atau copy-paste langsung dari Excel / Google Sheets.
+            Unduh template Excel (.xlsx), isi data di Microsoft Excel / Google Sheets, lalu salin dan tempelkan barisnya ke kotak format kolom di bawah.
           </p>
         </div>
         <button
@@ -177,7 +240,7 @@ export function UserImportPanel({
         </button>
       </div>
 
-      {/* Pilihan peran yang diimport */}
+      {/* Pilihan peran yang diimport & aksi template Excel */}
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div className="flex flex-wrap items-center gap-1 p-1 bg-slate-100 rounded-lg w-fit">
           {IMPORT_ROLES.map((role) => (
@@ -196,13 +259,15 @@ export function UserImportPanel({
           ))}
         </div>
 
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
           <button
             type="button"
-            onClick={handleUseExample}
-            className="rounded-lg border border-slate-300 px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 cursor-pointer whitespace-nowrap"
+            disabled={isDownloadingExcel}
+            onClick={handleDownloadExcelTemplate}
+            className="inline-flex items-center gap-1.5 rounded-lg bg-[#0F766E] px-3 py-1.5 text-xs font-medium text-white hover:bg-[#115E59] disabled:opacity-60 cursor-pointer whitespace-nowrap"
           >
-            Gunakan Contoh
+            <Download className="h-3.5 w-3.5" aria-hidden="true" />
+            <span>{isDownloadingExcel ? 'Menyiapkan...' : 'Unduh Template Excel (.xlsx)'}</span>
           </button>
           <button
             type="button"
@@ -210,7 +275,14 @@ export function UserImportPanel({
             className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 cursor-pointer whitespace-nowrap"
           >
             <Copy className="h-3.5 w-3.5" aria-hidden="true" />
-            <span>Salin Template</span>
+            <span>Salin Format Kolom</span>
+          </button>
+          <button
+            type="button"
+            onClick={handleUseExample}
+            className="rounded-lg border border-slate-300 px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 cursor-pointer whitespace-nowrap"
+          >
+            Gunakan Contoh
           </button>
         </div>
       </div>
@@ -255,28 +327,53 @@ export function UserImportPanel({
               </button>
             </div>
             <p className="text-[11px] text-slate-500">
-              Dipakai otomatis jika kolom <span className="font-mono">password</span> kosong di CSV. Kolom <span className="font-mono">username</span> opsional (default dari bagian depan email).
+              Dipakai otomatis jika kolom <span className="font-mono">password</span> dikosongkan di Excel. Semua akun Guru, Siswa, dan Orang Tua login menggunakan <span className="font-medium text-slate-700">email</span>.
             </p>
           </div>
         </div>
       </div>
 
-      {/* Format & Textarea */}
+      {/* Panduan urutan kolom Excel */}
+      <div className="rounded-lg border border-slate-200 bg-white overflow-x-auto">
+        <table className="w-full text-xs text-left min-w-[540px]">
+          <thead className="bg-slate-50 border-b border-slate-200 text-slate-700">
+            <tr>
+              {templateData.headers.map((header, idx) => (
+                <th key={header} className="px-3 py-2 font-mono font-semibold whitespace-nowrap">
+                  <span className="text-slate-400 font-sans font-normal mr-1">{idx + 1}.</span>
+                  {header}
+                </th>
+              ))}
+            </tr>
+          </thead>
+          <tbody>
+            <tr className="text-[11px] text-slate-500">
+              {templateData.headers.map((header) => (
+                <td key={header} className="px-3 py-1.5 align-top">
+                  {columnDescriptions[header] ?? '—'}
+                </td>
+              ))}
+            </tr>
+          </tbody>
+        </table>
+      </div>
+
+      {/* Textarea tempel dari Excel / CSV */}
       <div className="space-y-1.5">
         <label htmlFor="bulk-import-textarea" className="block text-xs font-medium text-slate-700">
-          Format kolom: <span className="font-mono text-slate-900">{formatHint}</span>
+          Tempel baris dari Template Excel (Ctrl+C di Excel → Ctrl+V di sini, mendukung format kolom Tab / CSV)
         </label>
         <textarea
           id="bulk-import-textarea"
           rows={5}
           value={rawText}
           onChange={(e) => setRawText(e.target.value)}
-          placeholder={templateText}
+          placeholder={templateTsv}
           className="w-full rounded-lg border border-slate-300 px-3 py-2.5 text-xs font-mono leading-relaxed focus:border-teal-700 focus:outline-none focus:ring-2 focus:ring-teal-700/20"
         />
         {importRole === 'orang_tua' && (
           <p className="text-[11px] text-slate-500">
-            Kolom ke-4 opsional. Isi NISN atau email siswa yang sudah terdaftar untuk menautkan relasi Orang Tua ↔ Siswa secara otomatis (gunakan <span className="font-mono">|</span> untuk lebih dari 1 anak).
+            Kolom ke-4 opsional. Isi NIS atau email siswa yang sudah terdaftar untuk menautkan relasi Orang Tua ↔ Siswa secara otomatis (gunakan <span className="font-mono">|</span> untuk lebih dari 1 anak).
           </p>
         )}
       </div>
@@ -293,7 +390,7 @@ export function UserImportPanel({
                 {lastImportedCreds.length} akun berhasil ditambahkan dengan password
               </p>
               <p className="text-[11px] text-emerald-800">
-                Salin dan bagikan username serta kata sandi berikut agar pengguna dapat langsung masuk ke portal sekolah.
+                Salin dan bagikan email login serta kata sandi berikut agar pengguna dapat langsung masuk ke portal sekolah.
               </p>
             </div>
             <button
@@ -311,7 +408,7 @@ export function UserImportPanel({
               <thead className="bg-emerald-50/80 border-b border-emerald-200 text-emerald-900 font-medium">
                 <tr>
                   <th className="px-3 py-1.5">Nama</th>
-                  <th className="px-3 py-1.5">Username</th>
+                  <th className="px-3 py-1.5">Email Login</th>
                   <th className="px-3 py-1.5">Password</th>
                 </tr>
               </thead>
@@ -319,7 +416,7 @@ export function UserImportPanel({
                 {lastImportedCreds.map((cred) => (
                   <tr key={cred.email}>
                     <td className="px-3 py-1.5 font-medium text-slate-900">{cred.name}</td>
-                    <td className="px-3 py-1.5 font-mono text-slate-700">@{cred.username}</td>
+                    <td className="px-3 py-1.5 font-mono text-slate-700">{cred.email}</td>
                     <td className="px-3 py-1.5 font-mono font-semibold text-slate-900 select-all">
                       {cred.password}
                     </td>
@@ -356,9 +453,9 @@ export function UserImportPanel({
               <thead className="bg-slate-50 border-b border-slate-200 font-medium text-slate-600 sticky top-0">
                 <tr>
                   <th className="px-3 py-2">Baris</th>
-                  <th className="px-3 py-2">Nama & Email</th>
-                  <th className="px-3 py-2">Login & Password</th>
-                  <th className="px-3 py-2">NIP/NISN/ID</th>
+                  <th className="px-3 py-2">Nama & Email Login</th>
+                  <th className="px-3 py-2">Password</th>
+                  <th className="px-3 py-2">NIP/NIS/ID</th>
                   {importRole !== 'guru' && (
                     <th className="px-3 py-2">
                       {importRole === 'siswa' ? 'Kelas' : 'Relasi Siswa (Anak)'}
@@ -375,11 +472,10 @@ export function UserImportPanel({
                     </td>
                     <td className="px-3 py-2">
                       <div className="font-medium text-slate-900">{row.name || '—'}</div>
-                      <div className="text-slate-500">{row.email || '—'}</div>
+                      <div className="font-mono text-[11px] text-slate-600">{row.email || '—'}</div>
                     </td>
                     <td className="px-3 py-2 font-mono">
-                      <div className="text-slate-800">@{row.username || '—'}</div>
-                      <div className="text-[11px] text-slate-600">
+                      <div className="text-[11px] text-slate-700">
                         {row.effectivePassword}{' '}
                         <span className={row.usesCustomPassword ? 'font-sans text-teal-700 font-medium' : 'font-sans text-slate-400'}>
                           ({row.usesCustomPassword ? 'Kustom' : 'Default'})

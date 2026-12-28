@@ -1,8 +1,9 @@
 import { useMemo, useState } from 'react';
-import { Download, Printer } from 'lucide-react';
+import { ChevronLeft, ChevronRight, Download, Printer, Search } from 'lucide-react';
 import type { LMSState } from '../../types/lms';
 import {
   buildCsvContent,
+  buildLMSActivityIndex,
   computeOverallSubjectPercent,
   computeSubjectMeetingProgress,
   formatDateId,
@@ -16,11 +17,15 @@ interface PrincipalViewProps {
   onNotify: (message: string, variant?: 'success' | 'error' | 'info') => void;
 }
 
+const LAGGING_PAGE_SIZE = 20;
+
 export function PrincipalView({ state, onNotify }: PrincipalViewProps) {
   const [classFilter, setClassFilter] = useState('all');
   const [subjectFilter, setSubjectFilter] = useState('all');
   const [dateFrom, setDateFrom] = useState('');
   const [dateTo, setDateTo] = useState('');
+  const [laggingSearch, setLaggingSearch] = useState('');
+  const [laggingPage, setLaggingPage] = useState(1);
 
   const filteredMeetings = useMemo(() => {
     return state.meetings.filter((m) => {
@@ -39,17 +44,42 @@ export function PrincipalView({ state, onNotify }: PrincipalViewProps) {
   }, [state.users, classFilter]);
 
   const metrics = useMemo(() => {
+    const index = buildLMSActivityIndex(state);
     const meetingIds = new Set(filteredMeetings.map((m) => m.id));
-    const expectedAttendance = filteredMeetings.reduce((acc, m) => {
-      const countInClass = state.users.filter((u) => u.role === 'siswa' && u.classId === m.classId).length;
-      return acc + countInClass;
-    }, 0);
+    const userById = new Map(state.users.map((u) => [u.id, u]));
+    const classById = new Map(state.classes.map((c) => [c.id, c]));
+    const subjectById = new Map(state.subjects.map((s) => [s.id, s]));
+
+    const studentsByClass = new Map<string, typeof state.users>();
+    for (const u of state.users) {
+      if (u.role !== 'siswa' || !u.classId) continue;
+      const list = studentsByClass.get(u.classId);
+      if (list) list.push(u);
+      else studentsByClass.set(u.classId, [u]);
+    }
+
+    const expectedAttendance = filteredMeetings.reduce(
+      (acc, m) => acc + (studentsByClass.get(m.classId)?.length ?? 0),
+      0
+    );
 
     const presentCount = state.attendanceRecords.filter(
       (r) => meetingIds.has(r.meetingId) && r.status === 'hadir'
     ).length;
     const attendanceRate =
       expectedAttendance > 0 ? Math.round((presentCount / expectedAttendance) * 100) : 0;
+
+    // Precompute submissions per class for filtered meetings in O(M)
+    const submissionsByClass = new Map<string, number>();
+    let totalSubmissions = 0;
+    for (const sub of state.assignmentSubmissions) {
+      if (!meetingIds.has(sub.meetingId)) continue;
+      totalSubmissions++;
+      const stu = userById.get(sub.studentId);
+      if (stu?.classId) {
+        submissionsByClass.set(stu.classId, (submissionsByClass.get(stu.classId) ?? 0) + 1);
+      }
+    }
 
     // Kelengkapan input materi per mata pelajaran
     const subjectStats = state.subjects
@@ -66,7 +96,7 @@ export function PrincipalView({ state, onNotify }: PrincipalViewProps) {
         const assignment = state.teacherAssignments.find(
           (ta) => ta.subjectId === sub.id && (classFilter === 'all' || ta.classId === classFilter)
         );
-        const teacher = state.users.find((u) => u.id === assignment?.teacherId);
+        const teacher = assignment ? userById.get(assignment.teacherId) : undefined;
         return {
           subject: sub,
           teacherName: teacher?.name ?? 'Belum ditugaskan',
@@ -83,38 +113,34 @@ export function PrincipalView({ state, onNotify }: PrincipalViewProps) {
           )
         : 0;
 
-    // Progres penyelesaian pertemuan per kelas
+    const activeSubjects = state.subjects.filter(
+      (s) => subjectFilter === 'all' || s.id === subjectFilter
+    );
+
+    // Progres penyelesaian pertemuan per kelas (O(1) lookup via LMSActivityIndex)
     const classStats = state.classes
       .filter((c) => classFilter === 'all' || c.id === classFilter)
       .map((cls) => {
-        const clsStudents = state.users.filter((u) => u.role === 'siswa' && u.classId === cls.id);
-        const clsSubjects = state.subjects.filter(
-          (s) => subjectFilter === 'all' || s.id === subjectFilter
-        );
-        const percents: number[] = [];
+        const clsStudents = studentsByClass.get(cls.id) ?? [];
+        let sumPercent = 0;
+        let countPercent = 0;
         for (const student of clsStudents) {
-          for (const sub of clsSubjects) {
-            const list = computeSubjectMeetingProgress(state, student.id, sub.id, cls.id).filter((p) =>
-              meetingIds.has(p.meetingId)
+          for (const sub of activeSubjects) {
+            const list = computeSubjectMeetingProgress(state, student.id, sub.id, cls.id, index).filter(
+              (p) => meetingIds.has(p.meetingId)
             );
             if (list.length > 0) {
-              percents.push(computeOverallSubjectPercent(list));
+              sumPercent += computeOverallSubjectPercent(list);
+              countPercent++;
             }
           }
         }
-        const avgProgress =
-          percents.length > 0
-            ? Math.round(percents.reduce((a, b) => a + b, 0) / percents.length)
-            : 0;
-        const totalSubmissions = state.assignmentSubmissions.filter((sub) => {
-          const student = state.users.find((u) => u.id === sub.studentId);
-          return student?.classId === cls.id && meetingIds.has(sub.meetingId);
-        }).length;
+        const avgProgress = countPercent > 0 ? Math.round(sumPercent / countPercent) : 0;
         return {
           cls,
           studentCount: clsStudents.length,
           avgProgress,
-          totalSubmissions,
+          totalSubmissions: submissionsByClass.get(cls.id) ?? 0,
         };
       });
 
@@ -127,36 +153,35 @@ export function PrincipalView({ state, onNotify }: PrincipalViewProps) {
     const laggingStudents = students
       .map((student) => {
         const clsId = student.classId ?? '';
-        const list = state.subjects
-          .filter((s) => subjectFilter === 'all' || s.id === subjectFilter)
-          .flatMap((sub) =>
-            computeSubjectMeetingProgress(state, student.id, sub.id, clsId).filter((p) =>
-              meetingIds.has(p.meetingId)
-            )
-          );
+        const list = activeSubjects.flatMap((sub) =>
+          computeSubjectMeetingProgress(state, student.id, sub.id, clsId, index).filter((p) =>
+            meetingIds.has(p.meetingId)
+          )
+        );
         const avg = computeOverallSubjectPercent(list);
         const incompleteCount = list.filter((p) => !p.isCompleted).length;
-        return { student, avg, incompleteCount };
+        return { student, className: classById.get(clsId)?.name ?? '—', avg, incompleteCount };
       })
       .filter((row) => row.incompleteCount > 0 && row.avg < 80)
       .sort((a, b) => a.avg - b.avg);
 
+    const assignmentBySubClass = new Map(
+      state.teacherAssignments.map((x) => [`${x.subjectId}::${x.classId}`, x.teacherId])
+    );
+
     const laggingTeachers = filteredMeetings
       .map((m) => {
         const completeness = getMeetingCompleteness(m);
-        const ta = state.teacherAssignments.find(
-          (x) => x.subjectId === m.subjectId && x.classId === m.classId
-        );
-        const teacher = state.users.find((u) => u.id === ta?.teacherId);
-        const subject = state.subjects.find((s) => s.id === m.subjectId);
-        const cls = state.classes.find((c) => c.id === m.classId);
-        return { meeting: m, teacher, subject, cls, completeness };
+        const teacherId = assignmentBySubClass.get(`${m.subjectId}::${m.classId}`);
+        return {
+          meeting: m,
+          teacher: teacherId ? userById.get(teacherId) : undefined,
+          subject: subjectById.get(m.subjectId),
+          cls: classById.get(m.classId),
+          completeness,
+        };
       })
       .filter((item) => item.completeness.percent < 100);
-
-    const totalSubmissions = state.assignmentSubmissions.filter((sub) =>
-      meetingIds.has(sub.meetingId)
-    ).length;
 
     return {
       attendanceRate,
@@ -169,6 +194,24 @@ export function PrincipalView({ state, onNotify }: PrincipalViewProps) {
       laggingTeachers,
     };
   }, [state, filteredMeetings, students, classFilter, subjectFilter]);
+
+  const filteredLaggingStudents = useMemo(() => {
+    const q = laggingSearch.trim().toLowerCase();
+    if (!q) return metrics.laggingStudents;
+    return metrics.laggingStudents.filter(
+      (row) =>
+        row.student.name.toLowerCase().includes(q) ||
+        row.student.identifier.toLowerCase().includes(q) ||
+        row.className.toLowerCase().includes(q)
+    );
+  }, [metrics.laggingStudents, laggingSearch]);
+
+  const totalLaggingPages = Math.max(1, Math.ceil(filteredLaggingStudents.length / LAGGING_PAGE_SIZE));
+  const safeLaggingPage = Math.min(laggingPage, totalLaggingPages);
+  const pagedLaggingStudents = filteredLaggingStudents.slice(
+    (safeLaggingPage - 1) * LAGGING_PAGE_SIZE,
+    safeLaggingPage * LAGGING_PAGE_SIZE
+  );
 
   const handleExportCsv = () => {
     const headers = [
@@ -198,11 +241,10 @@ export function PrincipalView({ state, onNotify }: PrincipalViewProps) {
       ]);
     }
     for (const ls of metrics.laggingStudents) {
-      const cls = state.classes.find((c) => c.id === ls.student.classId);
       rows.push([
         'Siswa Tertinggal',
         ls.student.name,
-        `Kelas ${cls?.name ?? '—'}`,
+        `Kelas ${ls.className}`,
         `${ls.avg}%`,
         `${ls.incompleteCount} pertemuan belum tuntas`,
       ]);
@@ -262,7 +304,10 @@ export function PrincipalView({ state, onNotify }: PrincipalViewProps) {
           <select
             id="kepsek-class"
             value={classFilter}
-            onChange={(e) => setClassFilter(e.target.value)}
+            onChange={(e) => {
+              setClassFilter(e.target.value);
+              setLaggingPage(1);
+            }}
             className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm focus:border-teal-700 focus:outline-none"
           >
             <option value="all">Semua Kelas</option>
@@ -278,7 +323,10 @@ export function PrincipalView({ state, onNotify }: PrincipalViewProps) {
           <select
             id="kepsek-subject"
             value={subjectFilter}
-            onChange={(e) => setSubjectFilter(e.target.value)}
+            onChange={(e) => {
+              setSubjectFilter(e.target.value);
+              setLaggingPage(1);
+            }}
             className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm focus:border-teal-700 focus:outline-none"
           >
             <option value="all">Semua Mata Pelajaran</option>
@@ -295,7 +343,10 @@ export function PrincipalView({ state, onNotify }: PrincipalViewProps) {
             id="kepsek-from"
             type="date"
             value={dateFrom}
-            onChange={(e) => setDateFrom(e.target.value)}
+            onChange={(e) => {
+              setDateFrom(e.target.value);
+              setLaggingPage(1);
+            }}
             className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm tabular-nums focus:border-teal-700 focus:outline-none"
           />
         </div>
@@ -307,7 +358,10 @@ export function PrincipalView({ state, onNotify }: PrincipalViewProps) {
             id="kepsek-to"
             type="date"
             value={dateTo}
-            onChange={(e) => setDateTo(e.target.value)}
+            onChange={(e) => {
+              setDateTo(e.target.value);
+              setLaggingPage(1);
+            }}
             className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm tabular-nums focus:border-teal-700 focus:outline-none"
           />
         </div>
@@ -353,7 +407,7 @@ export function PrincipalView({ state, onNotify }: PrincipalViewProps) {
           <h2 className="text-base font-semibold text-slate-900 mb-4">
             Kelengkapan Input Materi per Mata Pelajaran
           </h2>
-          <div className="divide-y divide-slate-100">
+          <div className="divide-y divide-slate-100 max-h-[380px] overflow-y-auto pr-1">
             {metrics.subjectStats.map((item) => (
               <div key={item.subject.id} className="py-3 space-y-2">
                 <div className="flex items-center justify-between gap-3 text-sm">
@@ -389,7 +443,7 @@ export function PrincipalView({ state, onNotify }: PrincipalViewProps) {
           <h2 className="text-base font-semibold text-slate-900 mb-4">
             Progres Penyelesaian Pertemuan per Kelas
           </h2>
-          <div className="divide-y divide-slate-100">
+          <div className="divide-y divide-slate-100 max-h-[380px] overflow-y-auto pr-1">
             {metrics.classStats.map((item) => (
               <div key={item.cls.id} className="py-3 space-y-2">
                 <div className="flex items-center justify-between gap-3 text-sm">
@@ -423,32 +477,51 @@ export function PrincipalView({ state, onNotify }: PrincipalViewProps) {
 
       {/* Daftar Tertinggal Jadwal */}
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-        <section className="bg-white border border-slate-200 rounded-xl p-5">
-          <h2 className="text-base font-semibold text-slate-900 mb-3">
-            Siswa yang Perlu Tindak Lanjut
-          </h2>
-          {metrics.laggingStudents.length === 0 ? (
+        <section className="bg-white border border-slate-200 rounded-xl p-5 space-y-3">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+            <h2 className="text-base font-semibold text-slate-900">
+              Siswa yang Perlu Tindak Lanjut ({filteredLaggingStudents.length})
+            </h2>
+            {metrics.laggingStudents.length > 5 && (
+              <div className="relative w-full sm:w-48 no-print">
+                <Search className="absolute left-2.5 top-1/2 -translate-y-1/2 h-3.5 w-3.5 text-slate-400" aria-hidden="true" />
+                <input
+                  type="text"
+                  value={laggingSearch}
+                  onChange={(e) => {
+                    setLaggingSearch(e.target.value);
+                    setLaggingPage(1);
+                  }}
+                  placeholder="Cari siswa/kelas..."
+                  aria-label="Cari siswa tertinggal"
+                  className="w-full rounded-lg border border-slate-300 pl-8 pr-2.5 py-1.5 text-xs focus:border-teal-700 focus:outline-none"
+                />
+              </div>
+            )}
+          </div>
+          {filteredLaggingStudents.length === 0 ? (
             <p className="text-sm text-slate-500 py-4">
-              Seluruh siswa pada filter saat ini berada pada jalur penyelesaian yang baik.
+              {metrics.laggingStudents.length === 0
+                ? 'Seluruh siswa pada filter saat ini berada pada jalur penyelesaian yang baik.'
+                : 'Tidak ada siswa yang sesuai dengan kata kunci pencarian.'}
             </p>
           ) : (
-            <div className="overflow-x-auto">
-              <table className="w-full text-sm text-left">
-                <thead className="text-xs font-medium text-slate-500 border-b border-slate-200">
-                  <tr>
-                    <th className="py-2 pr-3">Nama Siswa</th>
-                    <th className="py-2 pr-3">Kelas</th>
-                    <th className="py-2 pr-3 text-right">Progres</th>
-                    <th className="py-2 text-right">Tertinggal</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-slate-100">
-                  {metrics.laggingStudents.map(({ student, avg, incompleteCount }) => {
-                    const cls = state.classes.find((c) => c.id === student.classId);
-                    return (
+            <>
+              <div className="overflow-x-auto">
+                <table className="w-full text-sm text-left">
+                  <thead className="text-xs font-medium text-slate-500 border-b border-slate-200">
+                    <tr>
+                      <th className="py-2 pr-3">Nama Siswa</th>
+                      <th className="py-2 pr-3">Kelas</th>
+                      <th className="py-2 pr-3 text-right">Progres</th>
+                      <th className="py-2 text-right">Tertinggal</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100">
+                    {pagedLaggingStudents.map(({ student, className, avg, incompleteCount }) => (
                       <tr key={student.id}>
                         <td className="py-2.5 pr-3 font-medium text-slate-900">{student.name}</td>
-                        <td className="py-2.5 pr-3 text-slate-600">{cls?.name ?? '—'}</td>
+                        <td className="py-2.5 pr-3 text-slate-600">{className}</td>
                         <td className="py-2.5 pr-3 text-right font-mono tabular-nums text-amber-700 font-medium">
                           {avg}%
                         </td>
@@ -456,25 +529,52 @@ export function PrincipalView({ state, onNotify }: PrincipalViewProps) {
                           {incompleteCount} pertemuan
                         </td>
                       </tr>
-                    );
-                  })}
-                </tbody>
-              </table>
-            </div>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+              {totalLaggingPages > 1 && (
+                <div className="flex items-center justify-between pt-2 border-t border-slate-100 text-xs text-slate-500 no-print">
+                  <span className="tabular-nums">
+                    Halaman {safeLaggingPage} dari {totalLaggingPages}
+                  </span>
+                  <div className="inline-flex items-center gap-1">
+                    <button
+                      type="button"
+                      disabled={safeLaggingPage <= 1}
+                      onClick={() => setLaggingPage((p) => Math.max(1, p - 1))}
+                      aria-label="Halaman sebelumnya"
+                      className="p-1 rounded border border-slate-200 hover:bg-slate-50 disabled:opacity-40 cursor-pointer"
+                    >
+                      <ChevronLeft className="h-3.5 w-3.5" aria-hidden="true" />
+                    </button>
+                    <button
+                      type="button"
+                      disabled={safeLaggingPage >= totalLaggingPages}
+                      onClick={() => setLaggingPage((p) => Math.min(totalLaggingPages, p + 1))}
+                      aria-label="Halaman berikutnya"
+                      className="p-1 rounded border border-slate-200 hover:bg-slate-50 disabled:opacity-40 cursor-pointer"
+                    >
+                      <ChevronRight className="h-3.5 w-3.5" aria-hidden="true" />
+                    </button>
+                  </div>
+                </div>
+              )}
+            </>
           )}
         </section>
 
         <section className="bg-white border border-slate-200 rounded-xl p-5">
           <h2 className="text-base font-semibold text-slate-900 mb-3">
-            Pertemuan Guru Belum Lengkap
+            Pertemuan Guru Belum Lengkap ({metrics.laggingTeachers.length})
           </h2>
           {metrics.laggingTeachers.length === 0 ? (
             <p className="text-sm text-emerald-700 py-4">
               Semua pertemuan telah memiliki 5 komponen kegiatan lengkap.
             </p>
           ) : (
-            <ul className="divide-y divide-slate-100 text-sm">
-              {metrics.laggingTeachers.map(({ meeting, teacher, subject, cls, completeness }) => (
+            <ul className="divide-y divide-slate-100 text-sm max-h-[420px] overflow-y-auto pr-1">
+              {metrics.laggingTeachers.slice(0, 50).map(({ meeting, teacher, subject, cls, completeness }) => (
                 <li key={meeting.id} className="py-2.5 flex items-start justify-between gap-3">
                   <div>
                     <p className="font-medium text-slate-900">

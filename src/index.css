@@ -2,20 +2,22 @@
 
 @theme {
   --font-sans: "Plus Jakarta Sans", system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  --font-display: "Outfit", "Plus Jakarta Sans", system-ui, sans-serif;
   --font-mono: "IBM Plex Mono", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
 }
 
 :root {
-  --canvas: #f6f7f8;
+  --canvas: #f4f7fb;
   --surface: #ffffff;
-  --surface-muted: #f1f5f9;
+  --surface-muted: #eef2f8;
   --border-subtle: #e2e8f0;
   --ink: #0f172a;
   --ink-secondary: #475569;
   --ink-muted: #64748b;
-  --accent: #0f766e;
-  --accent-hover: #115e59;
-  --accent-soft: #f0fdfa;
+  --accent: #1d4ed8;
+  --accent-hover: #1e40af;
+  --accent-soft: #eff6ff;
+  --accent-teal: #0d9488;
 }
 
 html,
@@ -23,6 +25,12 @@ body {
   font-family: var(--font-sans);
   background-color: var(--canvas);
   color: var(--ink);
+}
+
+h1,
+h2,
+.font-display {
+  font-family: var(--font-display);
 }
 
 .tabular-nums {

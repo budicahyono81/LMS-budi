@@ -1,19 +1,27 @@
-import { useState, type FormEvent } from 'react';
-import { ExternalLink, Plus, Save, Trash2 } from 'lucide-react';
+import { useRef, useState, type FormEvent } from 'react';
+import { Copy, ExternalLink, ImagePlus, Plus, Save, Trash2, Video, X } from 'lucide-react';
 import type { MaterialItem, Meeting } from '../../types/lms';
+import { compressImageFileToDataUrl } from '../../utils/imageUtils';
 import {
   createId,
   getMeetingMaterials,
   getMeetingMinQuizScore,
-  parseQuizQuestionsJson,
+  getQuestionType,
+  isQuizQuestionComplete,
+  normalizeCorrectIndices,
   validateHttpsUrl,
+  validatePromptImageUrl,
+  validateQuizImageUrl,
 } from '../../utils/lmsLogic';
 import { LinkBadge } from '../LinkBadge';
+import { QuizEditorPanel } from './QuizEditorPanel';
 
 interface MeetingEditorFormProps {
   meeting: Meeting;
   defaultMinQuizScore: number;
   onSave: (updated: Meeting) => void;
+  onRequestCopy?: (meeting: Meeting) => void;
+  onRequestDelete?: (meeting: Meeting) => void;
   onError: (msg: string) => void;
 }
 
@@ -21,6 +29,8 @@ export function MeetingEditorForm({
   meeting,
   defaultMinQuizScore,
   onSave,
+  onRequestCopy,
+  onRequestDelete,
   onError,
 }: MeetingEditorFormProps) {
   const [draft, setDraft] = useState<Meeting>(() => structuredClone(meeting));
@@ -33,23 +43,37 @@ export function MeetingEditorForm({
   const [minQuizScore, setMinQuizScore] = useState<string>(() =>
     String(getMeetingMinQuizScore(meeting, defaultMinQuizScore))
   );
-  const [quizJsonText, setQuizJsonText] = useState(() =>
-    JSON.stringify(
-      meeting.quiz.questions.length > 0
-        ? meeting.quiz.questions
-        : [
-            {
-              id: 'q1',
-              question: 'Tuliskan pertanyaan pilihan ganda di sini?',
-              options: ['Pilihan A', 'Pilihan B', 'Pilihan C', 'Pilihan D'],
-              correctIndex: 0,
-            },
-          ],
-      null,
-      2
-    )
+  const [quizQuestions, setQuizQuestions] = useState(() =>
+    meeting.quiz.questions.length > 0 ? structuredClone(meeting.quiz.questions) : []
   );
+  const [discImgPreviewFailed, setDiscImgPreviewFailed] = useState(false);
+  const [discUploading, setDiscUploading] = useState(false);
+  const discImageInputRef = useRef<HTMLInputElement | null>(null);
+  const [onlineMeet, setOnlineMeet] = useState(() => ({
+    url: meeting.onlineMeet?.url ?? meeting.discussion.meetUrl ?? '',
+    scheduleText: meeting.onlineMeet?.scheduleText ?? '',
+    note: meeting.onlineMeet?.note ?? '',
+  }));
   const [fieldErrors, setFieldErrors] = useState<Record<string, string>>({});
+
+  const handleUploadDiscImage = async (file: File) => {
+    setDiscUploading(true);
+    try {
+      const dataUrl = await compressImageFileToDataUrl(file);
+      setDraft((prev) => ({
+        ...prev,
+        discussion: { ...prev.discussion, promptImageUrl: dataUrl },
+      }));
+      setDiscImgPreviewFailed(false);
+      setFieldErrors((p) => ({ ...p, discImageUrl: '' }));
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Gagal memproses gambar pemantik.';
+      setFieldErrors((p) => ({ ...p, discImageUrl: msg }));
+      onError(msg);
+    } finally {
+      setDiscUploading(false);
+    }
+  };
 
   const handleSubmit = (e: FormEvent) => {
     e.preventDefault();
@@ -88,29 +112,74 @@ export function MeetingEditorForm({
       errors.questionUrl = taskUrlCheck.error ?? 'URL soal tidak valid.';
     }
 
-    let parsedQuestions = draft.quiz.questions;
+    let validatedQuestions = quizQuestions;
     if (draft.quiz.mode === 'link') {
       const quizUrlCheck = validateHttpsUrl(draft.quiz.externalUrl, { required: true });
       if (!quizUrlCheck.valid) {
         errors.quizUrl = quizUrlCheck.error ?? 'URL kuis tidak valid.';
       }
     } else {
-      const jsonCheck = parseQuizQuestionsJson(quizJsonText);
-      if (!jsonCheck.valid) {
-        errors.quizJson = jsonCheck.error ?? 'Format JSON kuis tidak valid.';
+      if (quizQuestions.length === 0) {
+        errors.quizQuestions = 'Tambahkan minimal 1 soal (manual atau impor Excel/Word).';
       } else {
-        parsedQuestions = jsonCheck.questions;
+        const badIdx = quizQuestions.findIndex((q) => !isQuizQuestionComplete(q));
+        if (badIdx >= 0) {
+          errors.quizQuestions = `Soal ke-${badIdx + 1} belum lengkap atau gambar tidak valid. Pastikan pertanyaan, seluruh opsi, dan minimal satu kunci jawaban sudah dipilih.`;
+        } else {
+          validatedQuestions = quizQuestions.map((q) => {
+            const imgCheck = validateQuizImageUrl(q.imageUrl ?? '');
+            const qType = getQuestionType(q);
+            const trimmedOpts = q.options.map((opt) => opt.trim());
+            const base = {
+              ...q,
+              type: qType,
+              question: q.question.trim(),
+              ...(imgCheck.normalized ? { imageUrl: imgCheck.normalized } : { imageUrl: undefined }),
+              options: qType === 'true_false' ? trimmedOpts.slice(0, 2) : trimmedOpts,
+            };
+            if (qType === 'multiple') {
+              const keys = normalizeCorrectIndices({ ...base, options: base.options });
+              return {
+                ...base,
+                correctIndex: keys[0] ?? 0,
+                correctIndices: keys,
+              };
+            }
+            return {
+              ...base,
+              correctIndices: undefined,
+            };
+          });
+        }
       }
     }
 
-    const meetUrlCheck = validateHttpsUrl(draft.discussion.meetUrl, { required: true });
+    if (!draft.discussion.topic.trim()) {
+      errors.discTopic = 'Tuliskan pertanyaan pemantik diskusi teks untuk siswa.';
+    }
+
+    const discImageCheck = validatePromptImageUrl(draft.discussion.promptImageUrl ?? '');
+    if (!discImageCheck.valid) {
+      errors.discImageUrl = discImageCheck.error ?? 'Gambar pemantik tidak valid.';
+    }
+
+    const discRefUrlCheck = validateHttpsUrl(draft.discussion.referenceUrl ?? '', {
+      required: false,
+    });
+    if (!discRefUrlCheck.valid) {
+      errors.discRefUrl =
+        discRefUrlCheck.error ?? 'URL diskusi teks harus menggunakan format https:// yang valid.';
+    }
+
+    const meetUrlCheck = validateHttpsUrl(onlineMeet.url, { required: false });
     if (!meetUrlCheck.valid) {
-      errors.meetUrl = meetUrlCheck.error ?? 'URL diskusi Meet/Zoom tidak valid.';
+      errors.onlineMeetUrl =
+        meetUrlCheck.error ?? 'URL Google Meet harus menggunakan format https:// yang valid.';
     }
 
     setFieldErrors(errors);
     if (Object.keys(errors).length > 0) {
-      onError('Periksa kembali tautan atau kolom wajib yang ditandai merah.');
+      onError('Periksa kembali kolom wajib atau tautan yang ditandai merah.');
       return;
     }
 
@@ -136,13 +205,19 @@ export function MeetingEditorForm({
         title: draft.quiz.title.trim() || 'Kuis Evaluasi',
         minQuizScore: Math.round(parsedMinScore),
         externalUrl: draft.quiz.mode === 'link' ? validateHttpsUrl(draft.quiz.externalUrl).normalized : '',
-        questions: draft.quiz.mode === 'json' ? parsedQuestions : draft.quiz.questions,
+        questions: draft.quiz.mode === 'json' ? validatedQuestions : draft.quiz.questions,
       },
       discussion: {
-        ...draft.discussion,
-        meetUrl: meetUrlCheck.normalized,
-        scheduleText: draft.discussion.scheduleText.trim(),
         topic: draft.discussion.topic.trim(),
+        scheduleText: draft.discussion.scheduleText.trim(),
+        promptImageUrl: discImageCheck.normalized || undefined,
+        referenceUrl: discRefUrlCheck.normalized || undefined,
+        meetUrl: meetUrlCheck.normalized || undefined,
+      },
+      onlineMeet: {
+        url: meetUrlCheck.normalized,
+        scheduleText: onlineMeet.scheduleText.trim(),
+        note: onlineMeet.note.trim(),
       },
     });
   };
@@ -152,12 +227,38 @@ export function MeetingEditorForm({
       {/* Informasi Utama Pertemuan */}
       <section className="bg-white border border-slate-200 rounded-xl p-5 space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-2 pb-3 border-b border-slate-100">
-          <h3 className="text-base font-semibold text-slate-900">
-            Informasi Pertemuan {draft.orderNumber}
-          </h3>
-          <span className="text-xs text-slate-500">
-            Mode Link-Only (tanpa unggah berkas mentah)
-          </span>
+          <div>
+            <h3 className="text-base font-semibold text-slate-900">
+              Informasi Pertemuan {draft.orderNumber}
+            </h3>
+            <p className="text-xs text-slate-500 mt-0.5">
+              Mode Link-Only (tanpa unggah berkas mentah)
+            </p>
+          </div>
+          {(onRequestCopy || onRequestDelete) && (
+            <div className="flex flex-wrap items-center gap-2">
+              {onRequestCopy && (
+                <button
+                  type="button"
+                  onClick={() => onRequestCopy(meeting)}
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-blue-200 bg-blue-50/70 px-3 py-1.5 text-xs font-medium text-blue-700 hover:bg-blue-100 hover:border-blue-300 transition-colors cursor-pointer whitespace-nowrap"
+                >
+                  <Copy className="h-3.5 w-3.5" aria-hidden="true" />
+                  <span>Salin Pertemuan</span>
+                </button>
+              )}
+              {onRequestDelete && (
+                <button
+                  type="button"
+                  onClick={() => onRequestDelete(meeting)}
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-rose-200 bg-rose-50/70 px-3 py-1.5 text-xs font-medium text-rose-700 hover:bg-rose-100 hover:border-rose-300 transition-colors cursor-pointer whitespace-nowrap"
+                >
+                  <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+                  <span>Hapus Pertemuan</span>
+                </button>
+              )}
+            </div>
+          )}
         </div>
 
         <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
@@ -496,7 +597,7 @@ export function MeetingEditorForm({
                   : 'text-slate-600 hover:text-slate-900'
               }`}
             >
-              Pilihan Ganda Teks (JSON)
+              Soal Langsung (Manual / Excel / Word)
             </button>
           </div>
         </div>
@@ -562,59 +663,97 @@ export function MeetingEditorForm({
             )}
           </div>
         ) : (
-          <div>
-            <label htmlFor="quiz-json" className="block text-xs font-medium text-slate-600 mb-1">
-              Daftar Soal JSON (tanpa gambar — format: question, 4 options, correctIndex 0–3)
-            </label>
-            <textarea
-              id="quiz-json"
-              rows={8}
-              value={quizJsonText}
-              onChange={(e) => {
-                setQuizJsonText(e.target.value);
-                setFieldErrors((p) => ({ ...p, quizJson: '' }));
-              }}
-              className="w-full rounded-lg border border-slate-300 bg-slate-50 px-3 py-2 text-xs font-mono leading-relaxed focus:border-teal-700 focus:bg-white focus:outline-none"
-            />
-            {fieldErrors.quizJson && (
-              <p className="mt-1 text-xs text-red-700">{fieldErrors.quizJson}</p>
-            )}
-          </div>
+          <QuizEditorPanel
+            questions={quizQuestions}
+            onChange={(next) => {
+              setQuizQuestions(next);
+              setFieldErrors((p) => ({ ...p, quizQuestions: '' }));
+            }}
+            errorMessage={fieldErrors.quizQuestions}
+          />
         )}
       </section>
 
-      {/* 5. Diskusi Live Meet */}
+      {/* 5. Diskusi Teks (Pertanyaan Pemantik) */}
       <section className="bg-white border border-slate-200 rounded-xl p-5 space-y-3">
         <div className="flex flex-wrap items-center justify-between gap-2">
-          <h3 className="text-sm font-semibold text-slate-900">5. Diskusi (Live Meet / Zoom)</h3>
-          <LinkBadge url={draft.discussion.meetUrl} />
-        </div>
-        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
           <div>
-            <label htmlFor="disc-url" className="block text-xs font-medium text-slate-600 mb-1">
-              URL Google Meet / Zoom (wajib https://)
+            <h3 className="text-sm font-semibold text-slate-900">
+              5. Diskusi Teks (Pertanyaan Pemantik)
+            </h3>
+            <p className="text-xs text-slate-500 mt-0.5">
+              Siswa berdiskusi langsung secara tertulis (tanpa meeting online) dan dapat saling membalas jawaban teman.
+            </p>
+          </div>
+        </div>
+
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+          <div className="sm:col-span-2">
+            <label htmlFor="disc-topic" className="block text-xs font-medium text-slate-600 mb-1">
+              Pertanyaan Pemantik (Tulisan)
             </label>
-            <input
-              id="disc-url"
-              type="url"
-              value={draft.discussion.meetUrl}
+            <textarea
+              id="disc-topic"
+              rows={3}
+              value={draft.discussion.topic}
               onChange={(e) => {
                 setDraft({
                   ...draft,
-                  discussion: { ...draft.discussion, meetUrl: e.target.value },
+                  discussion: { ...draft.discussion, topic: e.target.value },
                 });
-                setFieldErrors((p) => ({ ...p, meetUrl: '' }));
+                setFieldErrors((p) => ({ ...p, discTopic: '' }));
               }}
-              placeholder="https://meet.google.com/..."
-              className="w-full rounded-lg border border-slate-300 px-3 py-2 text-xs font-mono focus:border-teal-700 focus:outline-none"
+              placeholder="Contoh: Mengapa sel tumbuhan bisa berdiri kokoh tanpa tulang? Berikan alasanmu lalu tanggapi minimal 1 jawaban teman."
+              className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm focus:border-blue-600 focus:outline-none"
             />
-            {fieldErrors.meetUrl && (
-              <p className="mt-1 text-xs text-red-700">{fieldErrors.meetUrl}</p>
+            {fieldErrors.discTopic && (
+              <p className="mt-1 text-xs text-red-700">{fieldErrors.discTopic}</p>
             )}
           </div>
+
+          <div>
+            <div className="flex items-center justify-between gap-2 mb-1">
+              <label htmlFor="disc-ref-url" className="text-xs font-medium text-slate-600">
+                URL Diskusi Teks (Video / Artikel · Opsional)
+              </label>
+              <LinkBadge url={draft.discussion.referenceUrl ?? ''} />
+            </div>
+            <div className="flex gap-2">
+              <input
+                id="disc-ref-url"
+                type="url"
+                value={draft.discussion.referenceUrl ?? ''}
+                onChange={(e) => {
+                  setDraft({
+                    ...draft,
+                    discussion: { ...draft.discussion, referenceUrl: e.target.value },
+                  });
+                  setFieldErrors((p) => ({ ...p, discRefUrl: '' }));
+                }}
+                placeholder="https://youtube.com/... atau https://artikel-belajar..."
+                className="flex-1 min-w-0 rounded-lg border border-slate-300 px-3 py-2 text-xs font-mono focus:border-blue-600 focus:outline-none"
+              />
+              {draft.discussion.referenceUrl?.trim() &&
+                validateHttpsUrl(draft.discussion.referenceUrl).valid && (
+                  <a
+                    href={draft.discussion.referenceUrl}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    aria-label="Buka pratinjau tautan bahan diskusi"
+                    className="inline-flex items-center justify-center rounded-lg border border-slate-300 px-3 text-slate-700 hover:bg-slate-50 shrink-0"
+                  >
+                    <ExternalLink className="h-4 w-4" aria-hidden="true" />
+                  </a>
+                )}
+            </div>
+            {fieldErrors.discRefUrl && (
+              <p className="mt-1 text-xs text-red-700">{fieldErrors.discRefUrl}</p>
+            )}
+          </div>
+
           <div>
             <label htmlFor="disc-sched" className="block text-xs font-medium text-slate-600 mb-1">
-              Jadwal Sesi Diskusi
+              Catatan / Batas Waktu Diskusi
             </label>
             <input
               id="disc-sched"
@@ -626,25 +765,172 @@ export function MeetingEditorForm({
                   discussion: { ...draft.discussion, scheduleText: e.target.value },
                 })
               }
-              placeholder="Senin, 12 Okt 2026 · 09.15 – 09.55 WIB"
-              className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm focus:border-teal-700 focus:outline-none"
+              placeholder="Contoh: Diskusi teks dibuka sampai Jumat, 16.00 WIB"
+              className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm focus:border-blue-600 focus:outline-none"
             />
           </div>
+
+          <div className="sm:col-span-2 space-y-2">
+            <div className="flex flex-wrap items-center gap-2.5">
+              <input
+                ref={discImageInputRef}
+                type="file"
+                accept="image/png,image/jpeg,image/webp,image/gif"
+                className="sr-only"
+                onChange={(e) => {
+                  const file = e.target.files?.[0];
+                  e.target.value = '';
+                  if (file) void handleUploadDiscImage(file);
+                }}
+              />
+              <button
+                type="button"
+                disabled={discUploading}
+                onClick={() => discImageInputRef.current?.click()}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-60 cursor-pointer"
+              >
+                <ImagePlus className="h-3.5 w-3.5 text-blue-700" aria-hidden="true" />
+                <span>
+                  {discUploading
+                    ? 'Memproses gambar...'
+                    : draft.discussion.promptImageUrl?.trim()
+                      ? 'Ganti Gambar Pemantik'
+                      : 'Unggah Gambar'}
+                </span>
+              </button>
+              <span className="text-[11px] text-slate-500">
+                Opsional · PNG/JPG/WEBP/GIF (maks. 5 MB, otomatis dikompres)
+              </span>
+            </div>
+
+            {fieldErrors.discImageUrl && (
+              <p className="text-xs text-red-700">{fieldErrors.discImageUrl}</p>
+            )}
+
+            {draft.discussion.promptImageUrl?.trim() &&
+              validatePromptImageUrl(draft.discussion.promptImageUrl).valid &&
+              !discImgPreviewFailed && (
+                <div className="flex items-center justify-between gap-3 rounded-lg border border-slate-200 bg-slate-50 p-2.5">
+                  <div className="flex items-center gap-3 min-w-0">
+                    <img
+                      src={validatePromptImageUrl(draft.discussion.promptImageUrl).normalized}
+                      alt="Pratinjau gambar pemantik diskusi"
+                      referrerPolicy="no-referrer"
+                      onError={() => setDiscImgPreviewFailed(true)}
+                      className="h-14 w-24 rounded object-cover border border-slate-200 shrink-0"
+                    />
+                    <p className="text-xs text-slate-600">
+                      Gambar pemantik akan tampil di atas kolom jawaban siswa.
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setDraft((prev) => ({
+                        ...prev,
+                        discussion: { ...prev.discussion, promptImageUrl: '' },
+                      }));
+                      setDiscImgPreviewFailed(false);
+                      setFieldErrors((p) => ({ ...p, discImageUrl: '' }));
+                    }}
+                    className="inline-flex items-center gap-1 rounded-lg border border-red-200 bg-white px-2.5 py-1 text-xs font-medium text-red-700 hover:bg-red-50 cursor-pointer shrink-0"
+                  >
+                    <X className="h-3.5 w-3.5" aria-hidden="true" />
+                    <span>Hapus</span>
+                  </button>
+                </div>
+              )}
+          </div>
+        </div>
+      </section>
+
+      {/* 6. Pertemuan Online (Google Meet · Opsional) */}
+      <section className="bg-white border border-slate-200 rounded-xl p-5 space-y-3">
+        <div className="flex flex-wrap items-start justify-between gap-2">
+          <div className="flex items-start gap-2.5">
+            <span className="inline-flex h-8 w-8 items-center justify-center rounded-lg bg-blue-50 text-blue-700 shrink-0 mt-0.5">
+              <Video className="h-4 w-4" aria-hidden="true" />
+            </span>
+            <div>
+              <h3 className="text-sm font-semibold text-slate-900">
+                6. Pertemuan Online (Google Meet · Opsional)
+              </h3>
+              <p className="text-xs text-slate-500 mt-0.5">
+                Tambahkan tautan Google Meet jika siswa menginginkan pertemuan secara online. Tidak mengunci akses ke pertemuan berikutnya.
+              </p>
+            </div>
+          </div>
+          <span className="inline-flex items-center rounded-md border border-slate-200 bg-slate-50 px-2 py-0.5 text-[11px] font-medium text-slate-600">
+            Opsional
+          </span>
+        </div>
+
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
           <div className="sm:col-span-2">
-            <label htmlFor="disc-topic" className="block text-xs font-medium text-slate-600 mb-1">
-              Topik Diskusi
+            <div className="flex items-center justify-between gap-2 mb-1">
+              <label htmlFor="online-meet-url" className="text-xs font-medium text-slate-600">
+                URL Google Meet (opsional · https://)
+              </label>
+              <LinkBadge url={onlineMeet.url} />
+            </div>
+            <div className="flex gap-2">
+              <input
+                id="online-meet-url"
+                type="url"
+                value={onlineMeet.url}
+                onChange={(e) => {
+                  setOnlineMeet((prev) => ({ ...prev, url: e.target.value }));
+                  setFieldErrors((p) => ({ ...p, onlineMeetUrl: '' }));
+                }}
+                placeholder="https://meet.google.com/xxx-xxxx-xxx"
+                className="flex-1 min-w-0 rounded-lg border border-slate-300 px-3 py-2 text-xs font-mono focus:border-blue-600 focus:outline-none"
+              />
+              {onlineMeet.url.trim() && validateHttpsUrl(onlineMeet.url).valid && (
+                <a
+                  href={onlineMeet.url}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  aria-label="Buka pratinjau tautan Google Meet"
+                  className="inline-flex items-center justify-center rounded-lg border border-slate-300 px-3 text-slate-700 hover:bg-slate-50 shrink-0"
+                >
+                  <ExternalLink className="h-4 w-4" aria-hidden="true" />
+                </a>
+              )}
+            </div>
+            {fieldErrors.onlineMeetUrl && (
+              <p className="mt-1 text-xs text-red-700">{fieldErrors.onlineMeetUrl}</p>
+            )}
+          </div>
+
+          <div>
+            <label htmlFor="online-meet-schedule" className="block text-xs font-medium text-slate-600 mb-1">
+              Jadwal / Waktu Online
             </label>
             <input
-              id="disc-topic"
+              id="online-meet-schedule"
               type="text"
-              value={draft.discussion.topic}
+              value={onlineMeet.scheduleText}
               onChange={(e) =>
-                setDraft({
-                  ...draft,
-                  discussion: { ...draft.discussion, topic: e.target.value },
-                })
+                setOnlineMeet((prev) => ({ ...prev, scheduleText: e.target.value }))
               }
-              className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm focus:border-teal-700 focus:outline-none"
+              placeholder="Contoh: Kamis, 15.00 – 15.40 WIB"
+              className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm focus:border-blue-600 focus:outline-none"
+            />
+          </div>
+
+          <div>
+            <label htmlFor="online-meet-note" className="block text-xs font-medium text-slate-600 mb-1">
+              Catatan Tambahan
+            </label>
+            <input
+              id="online-meet-note"
+              type="text"
+              value={onlineMeet.note}
+              onChange={(e) =>
+                setOnlineMeet((prev) => ({ ...prev, note: e.target.value }))
+              }
+              placeholder="Contoh: Opsional bagi siswa yang butuh bimbingan langsung"
+              className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm focus:border-blue-600 focus:outline-none"
             />
           </div>
         </div>
@@ -653,7 +939,7 @@ export function MeetingEditorForm({
       <div className="flex justify-end">
         <button
           type="submit"
-          className="inline-flex items-center gap-2 rounded-lg bg-[#0F766E] px-5 py-2.5 text-sm font-medium text-white hover:bg-[#115E59] transition-colors cursor-pointer"
+          className="inline-flex items-center gap-2 rounded-lg bg-[#1D4ED8] px-5 py-2.5 text-sm font-medium text-white hover:bg-[#1E40AF] transition-colors cursor-pointer"
         >
           <Save className="h-4 w-4" aria-hidden="true" />
           <span>Simpan Perubahan Pertemuan</span>

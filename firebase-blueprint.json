@@ -1,0 +1,278 @@
+{
+  "entities": {
+    "AdminRegistry": {
+      "title": "AdminRegistry",
+      "description": "Verified platform administrator record granting school-wide RBAC.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "email": { "type": "string", "format": "email", "minLength": 3, "maxLength": 180 },
+        "displayName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "email", "displayName", "createdAt"]
+    },
+    "UserDirectory": {
+      "title": "UserDirectory",
+      "description": "Private user directory entry isolating personal email and school membership mapping.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "email": { "type": "string", "format": "email", "minLength": 3, "maxLength": 180 },
+        "displayName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "schoolId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "role": { "type": "string", "enum": ["super_admin", "kepala_sekolah", "guru", "siswa", "orang_tua"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "email", "displayName", "schoolId", "role", "createdAt", "updatedAt"]
+    },
+    "School": {
+      "title": "School",
+      "description": "Master school configuration document serving as the parent gate for all school records.",
+      "type": "object",
+      "properties": {
+        "ownerUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "schoolName": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "schoolLogoUrl": { "type": "string", "maxLength": 600 },
+        "npsn": { "type": "string", "maxLength": 40 },
+        "academicYear": { "type": "string", "minLength": 4, "maxLength": 30 },
+        "activeSemester": { "type": "string", "enum": ["Ganjil", "Genap"] },
+        "meetingsEnabled": { "type": "boolean" },
+        "minQuizScore": { "type": "number" },
+        "strictSequentialLocking": { "type": "boolean" },
+        "schemaVersion": { "type": "number" },
+        "appVersion": { "type": "string", "maxLength": 32 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "ownerUid",
+        "schoolName",
+        "npsn",
+        "academicYear",
+        "activeSemester",
+        "meetingsEnabled",
+        "minQuizScore",
+        "strictSequentialLocking",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "SchoolMember": {
+      "title": "SchoolMember",
+      "description": "School user account record (PII protected to owner and school admins/teachers).",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "uid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]*$" },
+        "name": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "email": { "type": "string", "format": "email", "minLength": 3, "maxLength": 180 },
+        "username": { "type": "string", "maxLength": 120 },
+        "role": { "type": "string", "enum": ["super_admin", "kepala_sekolah", "guru", "siswa", "orang_tua"] },
+        "identifier": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "classId": { "type": "string", "maxLength": 128 },
+        "linkedStudentIds": { "type": "array" },
+        "active": { "type": "boolean" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "name", "email", "role", "identifier", "active", "updatedAt"]
+    },
+    "SchoolClass": {
+      "title": "SchoolClass",
+      "description": "Class/cohort record supporting grade 7-9 progression and alumni graduation.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "name": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "gradeLevel": { "type": "string", "minLength": 1, "maxLength": 16 },
+        "cohortCode": { "type": "string", "maxLength": 40 },
+        "entryYear": { "type": "number" },
+        "isGraduated": { "type": "boolean" },
+        "graduatedYear": { "type": "number" },
+        "homeroomTeacherId": { "type": "string", "maxLength": 128 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "name", "gradeLevel", "updatedAt"]
+    },
+    "Subject": {
+      "title": "Subject",
+      "description": "Academic subject catalog entry.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "code": { "type": "string", "minLength": 1, "maxLength": 32 },
+        "name": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "description": { "type": "string", "maxLength": 600 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "code", "name", "description", "updatedAt"]
+    },
+    "TeacherAssignment": {
+      "title": "TeacherAssignment",
+      "description": "Teaching assignment linking a teacher, subject, and class.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "teacherId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "subjectId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "classId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "teacherId", "subjectId", "classId", "updatedAt"]
+    },
+    "Meeting": {
+      "title": "Meeting",
+      "description": "Sequential lesson meeting containing attendance, materials, assignment, quiz, and discussion.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "subjectId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "classId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "orderNumber": { "type": "number" },
+        "title": { "type": "string", "minLength": 1, "maxLength": 200 },
+        "summary": { "type": "string", "maxLength": 1000 },
+        "scheduledDate": { "type": "string", "maxLength": 20 },
+        "active": { "type": "boolean" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "subjectId", "classId", "orderNumber", "title", "summary", "scheduledDate", "active", "updatedAt"]
+    },
+    "Announcement": {
+      "title": "Announcement",
+      "description": "Targeted announcement for all users, a grade level, or a specific class.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "title": { "type": "string", "minLength": 1, "maxLength": 200 },
+        "content": { "type": "string", "minLength": 1, "maxLength": 4000 },
+        "authorId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "authorName": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "authorRole": { "type": "string", "enum": ["super_admin", "kepala_sekolah", "guru", "siswa", "orang_tua"] },
+        "targetScope": { "type": "string", "enum": ["all", "grade", "class"] },
+        "targetGradeLevel": { "type": "string", "maxLength": 16 },
+        "targetClassId": { "type": "string", "maxLength": 128 },
+        "isPinned": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "title", "content", "authorId", "authorName", "authorRole", "targetScope", "createdAt", "updatedAt"]
+    },
+    "CalendarEvent": {
+      "title": "CalendarEvent",
+      "description": "Academic calendar holiday, exam, or school agenda entry.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "title": { "type": "string", "minLength": 1, "maxLength": 200 },
+        "description": { "type": "string", "maxLength": 1000 },
+        "startDate": { "type": "string", "minLength": 10, "maxLength": 10, "pattern": "^\\d{4}-\\d{2}-\\d{2}$" },
+        "endDate": { "type": "string", "minLength": 10, "maxLength": 10, "pattern": "^\\d{4}-\\d{2}-\\d{2}$" },
+        "category": { "type": "string", "enum": ["national_holiday", "holiday", "exam", "school_event", "academic"] },
+        "targetScope": { "type": "string", "enum": ["all", "grade"] },
+        "targetGradeLevel": { "type": "string", "maxLength": 16 },
+        "colorHex": { "type": "string", "maxLength": 16 },
+        "isNationalHoliday": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "title", "startDate", "endDate", "category", "targetScope", "createdAt", "updatedAt"]
+    },
+    "LearningRecord": {
+      "title": "LearningRecord",
+      "description": "Student learning activity record stored per subcollection (attendance, material completion, assignment submission, quiz attempt, discussion).",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "meetingId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "studentId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "ownerUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "meetingId", "studentId", "ownerUid", "updatedAt"]
+    },
+    "DiscussionThread": {
+      "title": "DiscussionThread",
+      "description": "Class discussion topic and bounded message list.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "subjectId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "classId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "teacherId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "question": { "type": "string", "minLength": 1, "maxLength": 2000 },
+        "isOpen": { "type": "boolean" },
+        "messages": { "type": "array" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "subjectId", "classId", "teacherId", "question", "isOpen", "messages", "createdAt", "updatedAt"]
+    }
+  },
+  "firestore": {
+    "/admins/{uid}": {
+      "schema": { "$ref": "#/entities/AdminRegistry" },
+      "description": "Verified platform admin UID registry."
+    },
+    "/userDirectory/{uid}": {
+      "schema": { "$ref": "#/entities/UserDirectory" },
+      "description": "Private user profile mapping Firebase Auth UID to school and role."
+    },
+    "/schools/{schoolId}": {
+      "schema": { "$ref": "#/entities/School" },
+      "description": "Master school configuration document."
+    },
+    "/schools/{schoolId}/members/{memberId}": {
+      "schema": { "$ref": "#/entities/SchoolMember" },
+      "description": "School user roster with PII protection."
+    },
+    "/schools/{schoolId}/classes/{classId}": {
+      "schema": { "$ref": "#/entities/SchoolClass" },
+      "description": "Grade 7-9 classes and cohort metadata."
+    },
+    "/schools/{schoolId}/subjects/{subjectId}": {
+      "schema": { "$ref": "#/entities/Subject" },
+      "description": "Subjects taught in the school."
+    },
+    "/schools/{schoolId}/teacherAssignments/{assignmentId}": {
+      "schema": { "$ref": "#/entities/TeacherAssignment" },
+      "description": "Teacher-subject-class mapping."
+    },
+    "/schools/{schoolId}/meetings/{meetingId}": {
+      "schema": { "$ref": "#/entities/Meeting" },
+      "description": "Sequential lesson meetings."
+    },
+    "/schools/{schoolId}/announcements/{announcementId}": {
+      "schema": { "$ref": "#/entities/Announcement" },
+      "description": "School, grade, or class announcements."
+    },
+    "/schools/{schoolId}/calendarEvents/{eventId}": {
+      "schema": { "$ref": "#/entities/CalendarEvent" },
+      "description": "Academic calendar holidays and events."
+    },
+    "/schools/{schoolId}/attendanceRecords/{recordId}": {
+      "schema": { "$ref": "#/entities/LearningRecord" },
+      "description": "Student meeting attendance entries."
+    },
+    "/schools/{schoolId}/materialCompletions/{recordId}": {
+      "schema": { "$ref": "#/entities/LearningRecord" },
+      "description": "Student completed learning material entries."
+    },
+    "/schools/{schoolId}/assignmentSubmissions/{recordId}": {
+      "schema": { "$ref": "#/entities/LearningRecord" },
+      "description": "Student assignment submissions and teacher grades."
+    },
+    "/schools/{schoolId}/quizAttempts/{recordId}": {
+      "schema": { "$ref": "#/entities/LearningRecord" },
+      "description": "Student quiz attempts and verification state."
+    },
+    "/schools/{schoolId}/discussionParticipations/{recordId}": {
+      "schema": { "$ref": "#/entities/LearningRecord" },
+      "description": "Student discussion participation scores."
+    },
+    "/schools/{schoolId}/discussionThreads/{threadId}": {
+      "schema": { "$ref": "#/entities/DiscussionThread" },
+      "description": "Teacher/student class discussion threads."
+    }
+  }
+}

@@ -1,12 +1,14 @@
-import { useMemo, useState, type FormEvent } from 'react';
+import { useEffect, useMemo, useState, type FormEvent } from 'react';
 import {
   AlertTriangle,
   ArrowLeft,
+  BookOpen,
   CheckCircle2,
   Clock,
   ExternalLink,
   Lock,
   Unlock,
+  Video,
 } from 'lucide-react';
 import type {
   AttendanceStatus,
@@ -16,22 +18,35 @@ import type {
 } from '../../types/lms';
 import {
   ACTIVITY_LABELS,
-  calculateQuizScore,
+  QUESTION_TYPE_LABELS,
+  buildShuffledQuiz,
   computeOverallSubjectPercent,
   computeSubjectMeetingProgress,
   createId,
+  evaluateJsonQuizSubmission,
   formatDateId,
   formatDateTimeId,
+  getDiscussionThreads,
   getMeetingMaterials,
   getMeetingMinQuizScore,
+  getQuestionType,
   getQuizVerificationState,
   validateHttpsUrl,
 } from '../../utils/lmsLogic';
+import {
+  SMP_STUDENT_BANNER_IMG,
+  getSubjectVisual,
+} from '../../utils/subjectVisuals';
+import { DiscussionBoard, type DiscussionReplyTarget } from '../DiscussionBoard';
 import { LinkBadge } from '../LinkBadge';
 
 interface StudentViewProps {
   currentUser: UserAccount;
   state: LMSState;
+  selectedSubjectId: string | null;
+  onSelectSubjectId: (id: string | null) => void;
+  selectedMeetingId: string | null;
+  onSelectMeetingId: (id: string | null) => void;
   onUpdateState: (updater: (prev: LMSState) => LMSState) => void;
   onNotify: (message: string, variant?: 'success' | 'error' | 'info') => void;
 }
@@ -39,20 +54,25 @@ interface StudentViewProps {
 export function StudentView({
   currentUser,
   state,
+  selectedSubjectId,
+  onSelectSubjectId,
+  selectedMeetingId,
+  onSelectMeetingId,
   onUpdateState,
   onNotify,
 }: StudentViewProps) {
   const classId = currentUser.classId ?? '';
   const studentClass = state.classes.find((c) => c.id === classId);
 
-  const [selectedSubjectId, setSelectedSubjectId] = useState<string | null>(null);
-  const [selectedMeetingId, setSelectedMeetingId] = useState<string | null>(null);
+  const [bannerError, setBannerError] = useState(false);
+  const [quizLightboxSrc, setQuizLightboxSrc] = useState<string | null>(null);
+  const [subjectImgErrors, setSubjectImgErrors] = useState<Record<string, boolean>>({});
 
   // Local form state for activities
   const [taskUrlInput, setTaskUrlInput] = useState('');
   const [taskNoteInput, setTaskNoteInput] = useState('');
   const [taskError, setTaskError] = useState('');
-  const [quizAnswers, setQuizAnswers] = useState<Record<string, number>>({});
+  const [quizAnswers, setQuizAnswers] = useState<Record<string, number[]>>({});
   const [discussionNote, setDiscussionNote] = useState('');
 
   const enrolledSubjects = useMemo(() => {
@@ -89,6 +109,50 @@ export function StudentView({
   const activeMeetingProgress =
     activeSubjectBundle?.progressList.find((p) => p.meetingId === selectedMeetingId) ?? null;
 
+  const activeQuizRecord = activeMeeting
+    ? state.quizAttempts.find(
+        (r) => r.meetingId === activeMeeting.id && r.studentId === currentUser.id
+      )
+    : undefined;
+  const activeMeetingMinScore = activeMeeting
+    ? getMeetingMinQuizScore(activeMeeting, state.config.minQuizScore)
+    : state.config.minQuizScore;
+  const activeQuizState = getQuizVerificationState(activeQuizRecord, activeMeetingMinScore);
+  const quizAttemptSeed = activeQuizRecord?.attemptNumber
+    ? activeQuizState === 'remedial'
+      ? activeQuizRecord.attemptNumber + 1
+      : activeQuizRecord.attemptNumber
+    : 1;
+  const quizShuffleSeed = activeMeeting
+    ? `${currentUser.id}:${activeMeeting.id}:${quizAttemptSeed}`
+    : '';
+  const shuffledQuiz = useMemo(
+    () =>
+      activeMeeting
+        ? buildShuffledQuiz(activeMeeting.quiz.questions, quizShuffleSeed)
+        : [],
+    [activeMeeting, quizShuffleSeed]
+  );
+
+  useEffect(() => {
+    if (!selectedMeetingId) {
+      setTaskUrlInput('');
+      setTaskNoteInput('');
+      setTaskError('');
+      setQuizAnswers({});
+      setDiscussionNote('');
+      return;
+    }
+    const existingSub = state.assignmentSubmissions.find(
+      (s) => s.meetingId === selectedMeetingId && s.studentId === currentUser.id
+    );
+    setTaskUrlInput(existingSub?.answerUrl ?? '');
+    setTaskNoteInput(existingSub?.note ?? '');
+    setTaskError('');
+    setQuizAnswers({});
+    setDiscussionNote('');
+  }, [selectedMeetingId, currentUser.id, state.assignmentSubmissions]);
+
   const checkAndNotifyNextUnlock = (nextState: LMSState, subjectId: string, meeting: Meeting) => {
     const updatedProgress = computeSubjectMeetingProgress(
       nextState,
@@ -96,8 +160,9 @@ export function StudentView({
       subjectId,
       classId
     );
-    const currentP = updatedProgress.find((p) => p.meetingId === meeting.id);
-    const nextP = updatedProgress.find((p) => p.orderNumber === meeting.orderNumber + 1);
+    const currentIdx = updatedProgress.findIndex((p) => p.meetingId === meeting.id);
+    const currentP = currentIdx >= 0 ? updatedProgress[currentIdx] : undefined;
+    const nextP = currentIdx >= 0 ? updatedProgress[currentIdx + 1] : undefined;
     if (currentP?.isCompleted && nextP?.isUnlocked) {
       onNotify(
         `Semua kegiatan Pertemuan ${meeting.orderNumber} tuntas. Pertemuan ${nextP.orderNumber} kini terbuka!`,
@@ -245,17 +310,18 @@ export function StudentView({
 
   const handleSubmitJsonQuiz = (meeting: Meeting) => {
     const questions = meeting.quiz.questions;
-    const selectedArr = questions.map((q) => quizAnswers[q.id]);
-    if (selectedArr.some((idx) => idx === undefined)) {
+    const unanswered = questions.some((q) => (quizAnswers[q.id]?.length ?? 0) < 1);
+    if (unanswered) {
       onNotify('Jawab seluruh pertanyaan kuis sebelum mengumpulkan.', 'error');
       return;
     }
     const meetingMinScore = getMeetingMinQuizScore(meeting, state.config.minQuizScore);
-    const result = calculateQuizScore(
+    const result = evaluateJsonQuizSubmission(
       questions,
-      selectedArr,
+      quizAnswers,
       meetingMinScore
     );
+    const legacySelected = questions.map((q) => quizAnswers[q.id]?.[0] ?? -1);
     applyAndCheck(
       meeting,
       (prev) => {
@@ -267,14 +333,17 @@ export function StudentView({
           meetingId: meeting.id,
           studentId: currentUser.id,
           score: result.score,
-          passed: false,
+          passed: result.passed,
           teacherVerified: false,
-          verificationStatus: 'pending' as const,
-          gradedAt: undefined,
+          verificationStatus: result.verificationStatus,
+          remedialUnlocked: result.remedialUnlocked,
+          gradedAt: result.passed ? new Date().toISOString() : undefined,
           teacherFeedback: undefined,
           submittedAt: new Date().toISOString(),
           mode: 'json' as const,
-          selectedAnswers: selectedArr,
+          selectedAnswers: legacySelected,
+          selectedAnswersByQuestion: quizAnswers,
+          attemptNumber: (existing?.attemptNumber ?? 0) + 1,
         };
         return {
           ...prev,
@@ -283,7 +352,9 @@ export function StudentView({
             : [...prev.quizAttempts, record],
         };
       },
-      'Jawaban kuis berhasil dikirim! Skor akan tampil setelah diverifikasi guru.'
+      result.passed
+        ? `Selamat! Skor ${result.score} memenuhi KKM (${meetingMinScore}). Anda dapat langsung melanjutkan ke materi berikutnya.`
+        : `Skor ${result.score} belum memenuhi KKM (${meetingMinScore}). Menunggu verifikasi guru untuk membuka soal remidi.`
     );
   };
 
@@ -319,6 +390,11 @@ export function StudentView({
   };
 
   const handleConfirmDiscussion = (meeting: Meeting) => {
+    const trimmed = discussionNote.trim();
+    if (!trimmed) {
+      onNotify('Tuliskan jawaban teks kamu terlebih dahulu sebelum mengirim.', 'error');
+      return;
+    }
     applyAndCheck(
       meeting,
       (prev) => {
@@ -332,7 +408,7 @@ export function StudentView({
               r.id === existing.id
                 ? {
                     ...r,
-                    note: discussionNote.trim() || r.note,
+                    note: trimmed,
                     joinedAt: new Date().toISOString(),
                   }
                 : r
@@ -348,27 +424,160 @@ export function StudentView({
               meetingId: meeting.id,
               studentId: currentUser.id,
               joinedAt: new Date().toISOString(),
-              note: discussionNote.trim() || 'Hadir dalam sesi diskusi langsung.',
+              note: trimmed,
             },
           ],
         };
       },
-      'Partisipasi diskusi Live Meet berhasil dicatat.'
+      'Jawaban diskusi teksmu berhasil dikirim.'
     );
     setDiscussionNote('');
   };
 
-  // === VIEW 1: DAFTAR MATA PELAJARAN ===
+  const handleReplyDiscussionThread = (
+    threadId: string,
+    content: string,
+    replyTo?: DiscussionReplyTarget
+  ) => {
+    const nowIso = new Date().toISOString();
+    const targetThread = (state.discussionThreads ?? []).find((t) => t.id === threadId);
+    const linkedMeeting = targetThread?.meetingId
+      ? state.meetings.find((m) => m.id === targetThread.meetingId)
+      : undefined;
+
+    const updater = (prev: LMSState): LMSState => {
+      const nextThreads = (prev.discussionThreads ?? []).map((t) =>
+        t.id === threadId
+          ? {
+              ...t,
+              messages: [
+                ...t.messages,
+                {
+                  id: createId('dmsg'),
+                  threadId,
+                  authorId: currentUser.id,
+                  authorRole: 'siswa' as const,
+                  content,
+                  createdAt: nowIso,
+                  replyToMessageId: replyTo?.messageId,
+                  replyToAuthorName: replyTo?.authorName,
+                  replyToSnippet: replyTo?.snippet,
+                },
+              ],
+            }
+          : t
+      );
+
+      if (!linkedMeeting) {
+        return { ...prev, discussionThreads: nextThreads };
+      }
+
+      const existingDisc = prev.discussionParticipations.find(
+        (r) => r.meetingId === linkedMeeting.id && r.studentId === currentUser.id
+      );
+      const nextParticipations = existingDisc
+        ? prev.discussionParticipations.map((r) =>
+            r.id === existingDisc.id ? { ...r, note: content, joinedAt: nowIso } : r
+          )
+        : [
+            ...prev.discussionParticipations,
+            {
+              id: createId('dsc'),
+              meetingId: linkedMeeting.id,
+              studentId: currentUser.id,
+              joinedAt: nowIso,
+              note: content,
+            },
+          ];
+
+      return {
+        ...prev,
+        discussionThreads: nextThreads,
+        discussionParticipations: nextParticipations,
+      };
+    };
+
+    if (linkedMeeting) {
+      applyAndCheck(
+        linkedMeeting,
+        updater,
+        replyTo
+          ? `Balasan teksmu untuk ${replyTo.authorName} berhasil dikirim!`
+          : 'Jawaban diskusimu berhasil dikirim!'
+      );
+    } else {
+      onUpdateState(updater);
+      onNotify(
+        replyTo
+          ? `Balasan teksmu untuk ${replyTo.authorName} berhasil dikirim!`
+          : 'Jawaban diskusimu berhasil dikirim!'
+      );
+    }
+  };
+
+  const allClassThreads = useMemo(
+    () =>
+      (state.discussionThreads ?? [])
+        .filter((t) => t.classId === classId)
+        .sort((a, b) => b.createdAt.localeCompare(a.createdAt)),
+    [state.discussionThreads, classId]
+  );
+
+  const totalCompletedMeetings = enrolledSubjects.reduce(
+    (sum, item) => sum + item.completedMeetings,
+    0
+  );
+  const totalMeetingsCount = enrolledSubjects.reduce(
+    (sum, item) => sum + item.meetings.length,
+    0
+  );
+  const firstName = currentUser.name.split(' ')[0] ?? currentUser.name;
+
+  // === VIEW 1: DAFTAR MATA PELAJARAN (TEMA SMP) ===
   if (!activeSubjectBundle) {
     return (
       <div className="space-y-6">
-        <div>
-          <h1 className="text-2xl font-semibold tracking-tight text-slate-900">
-            Mata Pelajaran Saya
-          </h1>
-          <p className="mt-1 text-sm text-slate-600">
-            Kelas {studentClass?.name ?? '—'} · Selesaikan 5 kegiatan per pertemuan secara berurutan untuk membuka pertemuan berikutnya.
-          </p>
+        {/* Hero Banner Sambutan Siswa SMP */}
+        <div className="relative rounded-2xl overflow-hidden bg-gradient-to-r from-[#1D4ED8] to-[#0D9488] min-h-[200px] sm:min-h-[220px] flex items-end">
+          {!bannerError && (
+            <img
+              src={SMP_STUDENT_BANNER_IMG}
+              alt="Siswa SMP belajar bersama dengan gembira"
+              referrerPolicy="no-referrer"
+              onError={() => setBannerError(true)}
+              className="absolute inset-0 h-full w-full object-cover object-center"
+            />
+          )}
+          <div
+            className="absolute inset-0 bg-gradient-to-r from-slate-950/90 via-blue-950/75 to-slate-950/65"
+            aria-hidden="true"
+          />
+          <div className="relative z-10 w-full p-6 sm:p-8 flex flex-col lg:flex-row lg:items-end justify-between gap-6">
+            <div className="max-w-xl">
+              <p className="text-xs sm:text-sm font-medium text-sky-200">
+                Kelas {studentClass?.name ?? '—'}
+                {studentClass?.gradeLevel ? ` · Tingkat ${studentClass.gradeLevel}` : ''}
+                {studentClass?.cohortCode ? ` · Angkatan ${studentClass.cohortCode}` : ''}
+                {' · '}Semester {state.config.activeSemester} · TA {state.config.academicYear}
+              </p>
+              <h1 className="mt-1.5 font-display text-2xl sm:text-3xl font-semibold tracking-tight text-white [text-wrap:balance]">
+                Semangat belajar, {firstName}!
+              </h1>
+              <p className="mt-2 text-sm text-slate-200 leading-relaxed">
+                Selesaikan 5 kegiatan per pertemuan secara berurutan untuk membuka materi selanjutnya, dan aktif menjawab diskusi dari guru.
+              </p>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-5 shrink-0">
+              <div className="text-white">
+                <p className="font-mono text-2xl font-semibold tabular-nums leading-none">
+                  {totalCompletedMeetings}
+                  <span className="text-sm font-normal text-sky-200">/{totalMeetingsCount}</span>
+                </p>
+                <p className="mt-1 text-xs text-slate-200">Pertemuan tuntas</p>
+              </div>
+            </div>
+          </div>
         </div>
 
         {!state.config.meetingsEnabled && (
@@ -377,49 +586,92 @@ export function StudentView({
           </div>
         )}
 
-        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-5">
-          {enrolledSubjects.map((item) => (
-            <button
-              key={item.subject.id}
-              type="button"
-              onClick={() => {
-                setSelectedSubjectId(item.subject.id);
-                setSelectedMeetingId(null);
-              }}
-              className="text-left bg-white border border-slate-200 rounded-xl p-5 hover:border-teal-600 transition-colors flex flex-col justify-between gap-5 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal-700"
-            >
-              <div>
-                <p className="text-xs font-mono text-slate-500">
-                  {item.subject.code} · {item.teacherName}
-                </p>
-                <h2 className="mt-1.5 text-lg font-semibold text-slate-900">
-                  {item.subject.name}
-                </h2>
-                <p className="mt-1 text-sm text-slate-600 line-clamp-2">
-                  {item.subject.description}
-                </p>
-              </div>
+        <div>
+          <h2 className="font-display text-lg font-semibold text-slate-900 mb-4">
+            Mata Pelajaran Saya
+          </h2>
+          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-5">
+            {enrolledSubjects.map((item) => {
+              const visual = getSubjectVisual(item.subject);
+              const showImage = visual.imageUrl && !subjectImgErrors[item.subject.id];
+              const subOpenQuestions = allClassThreads.filter(
+                (t) =>
+                  t.subjectId === item.subject.id &&
+                  t.isOpen &&
+                  !t.messages.some((m) => m.authorRole === 'siswa' && m.authorId === currentUser.id)
+              ).length;
 
-              <div className="space-y-2">
-                <div className="flex items-center justify-between text-xs">
-                  <span className="text-slate-600 tabular-nums">
-                    {item.completedMeetings}/{item.meetings.length} pertemuan tuntas
-                  </span>
-                  <span className="font-mono font-semibold text-slate-900 tabular-nums">
-                    {item.percent}%
-                  </span>
-                </div>
-                <div className="h-2 rounded-full bg-slate-100 overflow-hidden">
-                  <div
-                    className={`h-full rounded-full transition-all ${
-                      item.percent === 100 ? 'bg-emerald-600' : 'bg-[#0F766E]'
-                    }`}
-                    style={{ width: `${item.percent}%` }}
-                  />
-                </div>
-              </div>
-            </button>
-          ))}
+              return (
+                <button
+                  key={item.subject.id}
+                  type="button"
+                  onClick={() => {
+                    onSelectSubjectId(item.subject.id);
+                    onSelectMeetingId(null);
+                  }}
+                  className="group text-left bg-white border border-slate-200 rounded-2xl overflow-hidden hover:border-blue-500 transition-colors flex flex-col justify-between cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-700"
+                >
+                  {/* Cover Ilustrasi Mata Pelajaran */}
+                  <div className={`relative aspect-[16/10] w-full overflow-hidden bg-gradient-to-br ${visual.gradientClass}`}>
+                    {showImage ? (
+                      <img
+                        src={visual.imageUrl!}
+                        alt={`Ilustrasi mata pelajaran ${item.subject.name}`}
+                        referrerPolicy="no-referrer"
+                        onError={() =>
+                          setSubjectImgErrors((prev) => ({ ...prev, [item.subject.id]: true }))
+                        }
+                        className="h-full w-full object-cover transition-transform duration-300 group-hover:scale-[1.03]"
+                      />
+                    ) : (
+                      <div className="flex h-full w-full items-center justify-center text-white/90">
+                        <BookOpen className="h-12 w-12" aria-hidden="true" />
+                      </div>
+                    )}
+                  </div>
+
+                  {/* Detail Mapel */}
+                  <div className="p-5 flex-1 flex flex-col justify-between gap-4">
+                    <div>
+                      <p className="text-xs font-mono text-slate-500">
+                        {item.subject.code} · {item.teacherName}
+                      </p>
+                      <h3 className="mt-1 font-display text-lg font-semibold text-slate-900 group-hover:text-blue-700 transition-colors">
+                        {item.subject.name}
+                      </h3>
+                      <p className="mt-1 text-sm text-slate-600 line-clamp-2">
+                        {item.subject.description}
+                      </p>
+                      {subOpenQuestions > 0 && (
+                        <p className="mt-2 text-xs font-medium text-blue-700">
+                          {subOpenQuestions} pertanyaan diskusi menunggu jawaban
+                        </p>
+                      )}
+                    </div>
+
+                    <div className="space-y-2">
+                      <div className="flex items-center justify-between text-xs">
+                        <span className="text-slate-600 tabular-nums">
+                          {item.completedMeetings}/{item.meetings.length} pertemuan tuntas
+                        </span>
+                        <span className="font-mono font-semibold text-slate-900 tabular-nums">
+                          {item.percent}%
+                        </span>
+                      </div>
+                      <div className="h-2 rounded-full bg-slate-100 overflow-hidden">
+                        <div
+                          className={`h-full rounded-full transition-all ${
+                            item.percent === 100 ? 'bg-teal-600' : 'bg-[#1D4ED8]'
+                          }`}
+                          style={{ width: `${item.percent}%` }}
+                        />
+                      </div>
+                    </div>
+                  </div>
+                </button>
+              );
+            })}
+          </div>
         </div>
       </div>
     );
@@ -443,9 +695,13 @@ export function StudentView({
       (r) => r.meetingId === activeMeeting.id && r.studentId === currentUser.id
     );
 
-    const nextProgress = activeSubjectBundle.progressList.find(
-      (p) => p.orderNumber === activeMeeting.orderNumber + 1
+    const currentMeetingIdx = activeSubjectBundle.progressList.findIndex(
+      (p) => p.meetingId === activeMeeting.id
     );
+    const nextProgress =
+      currentMeetingIdx >= 0
+        ? activeSubjectBundle.progressList[currentMeetingIdx + 1]
+        : undefined;
 
     return (
       <div className="space-y-6">
@@ -453,7 +709,7 @@ export function StudentView({
           <div>
             <button
               type="button"
-              onClick={() => setSelectedMeetingId(null)}
+              onClick={() => onSelectMeetingId(null)}
               className="inline-flex items-center gap-1.5 text-xs font-medium text-teal-700 hover:underline cursor-pointer mb-2"
             >
               <ArrowLeft className="h-3.5 w-3.5" aria-hidden="true" />
@@ -734,19 +990,21 @@ export function StudentView({
                     {isPending && (
                       <span className="inline-flex items-center gap-1.5 text-xs font-medium text-amber-800">
                         <Clock className="h-4 w-4" aria-hidden="true" />
-                        Menunggu verifikasi guru
+                        {quizRecord?.mode === 'json'
+                          ? `Skor ${quizRecord.score} (KKM ${meetingMinScore}) · Menunggu Verifikasi Remidi`
+                          : 'Menunggu verifikasi guru'}
                       </span>
                     )}
                     {isPassed && quizRecord && (
                       <span className="inline-flex items-center gap-1.5 text-xs font-medium tabular-nums text-emerald-700">
                         <CheckCircle2 className="h-4 w-4" aria-hidden="true" />
-                        Skor {quizRecord.score} (KKM {meetingMinScore}) · Memenuhi Nilai
+                        Skor {quizRecord.score} (KKM {meetingMinScore}) · Tuntas
                       </span>
                     )}
                     {isRemedial && quizRecord && (
                       <span className="inline-flex items-center gap-1.5 text-xs font-medium tabular-nums text-rose-700">
                         <AlertTriangle className="h-4 w-4" aria-hidden="true" />
-                        Skor {quizRecord.score} (KKM {meetingMinScore}) · Perlu Remidi
+                        Skor {quizRecord.score} (KKM {meetingMinScore}) · Soal Remidi Terbuka
                       </span>
                     )}
                     {quizState === 'none' && (
@@ -758,20 +1016,33 @@ export function StudentView({
 
                   {isPending && (
                     <div className="rounded-lg border border-amber-200 bg-amber-50 px-4 py-3 text-xs text-amber-900 space-y-1">
-                      <p className="font-semibold">Menunggu verifikasi guru</p>
-                      <p>
-                        Jawaban kuis Anda sudah tercatat dan sedang diperiksa guru. Skor belum ditampilkan dan tautan kuis dinonaktifkan sementara hingga guru memverifikasi nilai Anda.
-                      </p>
+                      {quizRecord?.mode === 'json' ? (
+                        <>
+                          <p className="font-semibold">
+                            Nilai belum memenuhi KKM ({meetingMinScore}) — menunggu verifikasi guru untuk membuka soal remidi
+                          </p>
+                          <p>
+                            Skor Anda saat ini <strong className="font-mono tabular-nums">{quizRecord.score}</strong>. Soal remidi akan aktif setelah diverifikasi oleh guru pengampu.
+                          </p>
+                        </>
+                      ) : (
+                        <>
+                          <p className="font-semibold">Menunggu verifikasi guru</p>
+                          <p>
+                            Jawaban kuis Anda sudah tercatat dan sedang diperiksa guru. Skor belum ditampilkan dan tautan kuis dinonaktifkan sementara hingga guru memverifikasi nilai Anda.
+                          </p>
+                        </>
+                      )}
                     </div>
                   )}
 
                   {isRemedial && quizRecord && (
                     <div className="rounded-lg border border-rose-200 bg-rose-50 px-4 py-3 text-xs text-rose-900 space-y-1">
                       <p className="font-semibold">
-                        Nilai belum memenuhi KKM ({meetingMinScore}) — silakan kerjakan ulang / remidi
+                        Soal remidi sudah dibuka oleh guru (KKM {meetingMinScore})
                       </p>
                       <p>
-                        Setelah Anda mengerjakan ulang, jawaban akan dikirim kembali untuk diverifikasi guru sebelum dapat melanjutkan ke materi berikutnya.
+                        Silakan kerjakan ulang soal di bawah. Jika nilai baru memenuhi KKM ({meetingMinScore}), Anda dapat langsung membuka materi berikutnya.
                       </p>
                       {quizRecord.teacherFeedback && (
                         <p className="pt-1 font-medium">
@@ -803,7 +1074,7 @@ export function StudentView({
                         ) : isPassed ? (
                           <span className="inline-flex items-center gap-1.5 rounded-lg border border-emerald-200 bg-emerald-50 px-4 py-2 text-sm font-medium text-emerald-800">
                             <CheckCircle2 className="h-4 w-4" aria-hidden="true" />
-                            <span>Kuis Tuntas & Terverifikasi</span>
+                            <span>Kuis Tuntas · Materi Berikutnya Terbuka</span>
                           </span>
                         ) : (
                           <>
@@ -821,7 +1092,7 @@ export function StudentView({
                             <button
                               type="button"
                               onClick={() => handleConfirmExternalQuiz(activeMeeting)}
-                              className="rounded-lg bg-[#0F766E] px-4 py-2 text-sm font-medium text-white hover:bg-[#115E59] cursor-pointer"
+                              className="rounded-lg bg-[#1D4ED8] px-4 py-2 text-sm font-medium text-white hover:bg-[#1E40AF] cursor-pointer"
                             >
                               {isRemedial ? 'Tandai Remidi Selesai' : 'Tandai Kuis Selesai'}
                             </button>
@@ -831,48 +1102,104 @@ export function StudentView({
                     </div>
                   ) : (
                     <div className="space-y-4">
-                      {activeMeeting.quiz.questions.map((q, idx) => (
+                      <p className="text-xs text-slate-500">
+                        Urutan soal dan pilihan jawaban diacak otomatis untuk setiap siswa.
+                      </p>
+                      {shuffledQuiz.map(({ question: q, options: shuffledOpts }, idx) => {
+                        const qType = getQuestionType(q);
+                        const originalQuestionIdx = activeMeeting.quiz.questions.findIndex(
+                          (item) => item.id === q.id
+                        );
+                        const storedPicked =
+                          isPending || isPassed
+                            ? quizRecord?.selectedAnswersByQuestion?.[q.id] ??
+                              (originalQuestionIdx >= 0 &&
+                              quizRecord?.selectedAnswers?.[originalQuestionIdx] !== undefined &&
+                              quizRecord.selectedAnswers[originalQuestionIdx] >= 0
+                                ? [quizRecord.selectedAnswers[originalQuestionIdx]]
+                                : [])
+                            : [];
+                        const currentPicked = quizAnswers[q.id] ?? storedPicked;
+                        const letters = ['A', 'B', 'C', 'D'];
+
+                        return (
                         <fieldset
                           key={q.id}
                           disabled={isPending || isPassed}
-                          className="border-t border-slate-100 pt-3 first:border-t-0 first:pt-0 disabled:opacity-70"
+                          className="border-t border-slate-100 pt-3 first:border-t-0 first:pt-0 disabled:opacity-75"
                         >
-                          <legend className="text-sm font-medium text-slate-900 mb-2">
-                            {idx + 1}. {q.question}
+                          <legend className="w-full text-sm font-medium text-slate-900 mb-2 flex flex-wrap items-center justify-between gap-2">
+                            <span>
+                              {idx + 1}. {q.question}
+                            </span>
+                            <span className="text-[11px] font-medium text-blue-800 bg-blue-50 border border-blue-100 rounded-md px-2 py-0.5 whitespace-nowrap">
+                              {qType === 'multiple'
+                                ? `${QUESTION_TYPE_LABELS.multiple} · Pilih lebih dari 1`
+                                : QUESTION_TYPE_LABELS[qType]}
+                            </span>
                           </legend>
+                          {q.imageUrl && (
+                            <div className="mb-3">
+                              <button
+                                type="button"
+                                onClick={() => setQuizLightboxSrc(q.imageUrl ?? null)}
+                                className="block overflow-hidden rounded-xl border border-slate-200 bg-slate-50 cursor-zoom-in focus:outline-none focus:ring-2 focus:ring-blue-600/30"
+                                aria-label={`Perbesar gambar soal ${idx + 1}`}
+                              >
+                                <img
+                                  src={q.imageUrl}
+                                  alt={`Gambar soal ${idx + 1}`}
+                                  referrerPolicy="no-referrer"
+                                  className="max-h-60 w-auto max-w-full object-contain"
+                                />
+                              </button>
+                            </div>
+                          )}
                           <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                            {q.options.map((opt, optIdx) => {
-                              const selected =
-                                (quizAnswers[q.id] ?? (isPending || isPassed ? quizRecord?.selectedAnswers?.[idx] : undefined)) ===
-                                optIdx;
+                            {shuffledOpts.map((opt, displayIdx) => {
+                              const selected = currentPicked.includes(opt.originalIndex);
                               return (
                                 <label
-                                  key={optIdx}
+                                  key={`${q.id}-${opt.originalIndex}`}
                                   className={`flex items-center gap-2.5 rounded-lg border px-3 py-2 text-sm transition-colors ${
                                     isPending || isPassed ? 'cursor-not-allowed' : 'cursor-pointer'
                                   } ${
                                     selected
-                                      ? 'border-teal-700 bg-teal-50/70 text-teal-900'
+                                      ? 'border-blue-600 bg-blue-50/70 text-blue-900'
                                       : 'border-slate-200 hover:bg-slate-50 text-slate-700'
                                   }`}
                                 >
                                   <input
-                                    type="radio"
+                                    type={qType === 'multiple' ? 'checkbox' : 'radio'}
                                     name={`quiz-${q.id}`}
                                     disabled={isPending || isPassed}
                                     checked={selected}
                                     onChange={() =>
-                                      setQuizAnswers((prev) => ({ ...prev, [q.id]: optIdx }))
+                                      setQuizAnswers((prev) => {
+                                        if (qType === 'multiple') {
+                                          const prevList = prev[q.id] ?? [];
+                                          const nextList = prevList.includes(opt.originalIndex)
+                                            ? prevList.filter((n) => n !== opt.originalIndex)
+                                            : [...prevList, opt.originalIndex].sort((a, b) => a - b);
+                                          return { ...prev, [q.id]: nextList };
+                                        }
+                                        return { ...prev, [q.id]: [opt.originalIndex] };
+                                      })
                                     }
-                                    className="accent-teal-700"
+                                    className="accent-blue-700 shrink-0"
                                   />
-                                  <span>{opt}</span>
+                                  <span>
+                                    {qType === 'true_false'
+                                      ? opt.text
+                                      : `${letters[displayIdx] ?? displayIdx + 1}. ${opt.text}`}
+                                  </span>
                                 </label>
                               );
                             })}
                           </div>
                         </fieldset>
-                      ))}
+                        );
+                      })}
 
                       {isPending ? (
                         <button
@@ -881,22 +1208,51 @@ export function StudentView({
                           className="inline-flex items-center gap-1.5 rounded-lg bg-slate-200 px-4 py-2 text-sm font-medium text-slate-500 cursor-not-allowed"
                         >
                           <Clock className="h-4 w-4" aria-hidden="true" />
-                          <span>Menunggu verifikasi guru</span>
+                          <span>Menunggu verifikasi guru untuk membuka soal remidi</span>
                         </button>
                       ) : isPassed ? (
                         <span className="inline-flex items-center gap-1.5 rounded-lg border border-emerald-200 bg-emerald-50 px-4 py-2 text-sm font-medium text-emerald-800">
                           <CheckCircle2 className="h-4 w-4" aria-hidden="true" />
-                          <span>Kuis Tuntas & Terverifikasi</span>
+                          <span>Kuis Tuntas · Materi Berikutnya Dapat Dibuka</span>
                         </span>
                       ) : (
                         <button
                           type="button"
                           onClick={() => handleSubmitJsonQuiz(activeMeeting)}
-                          className="rounded-lg bg-[#0F766E] px-4 py-2 text-sm font-medium text-white hover:bg-[#115E59] cursor-pointer"
+                          className="rounded-lg bg-[#1D4ED8] px-4 py-2 text-sm font-medium text-white hover:bg-[#1E40AF] cursor-pointer"
                         >
                           {isRemedial ? 'Ulangi & Kirim Jawaban Remidi' : 'Kumpulkan Jawaban Kuis'}
                         </button>
                       )}
+                    </div>
+                  )}
+
+                  {quizLightboxSrc && (
+                    <div
+                      role="dialog"
+                      aria-modal="true"
+                      aria-label="Pratinjau penuh gambar soal kuis"
+                      className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/80 p-4"
+                      onClick={() => setQuizLightboxSrc(null)}
+                    >
+                      <div
+                        className="relative max-w-3xl w-full flex flex-col items-center"
+                        onClick={(e) => e.stopPropagation()}
+                      >
+                        <button
+                          type="button"
+                          onClick={() => setQuizLightboxSrc(null)}
+                          className="self-end mb-2 rounded-lg bg-white/15 px-3 py-1.5 text-xs font-medium text-white hover:bg-white/25 cursor-pointer"
+                        >
+                          Tutup
+                        </button>
+                        <img
+                          src={quizLightboxSrc}
+                          alt="Gambar soal kuis ukuran penuh"
+                          referrerPolicy="no-referrer"
+                          className="max-h-[80vh] w-auto max-w-full rounded-2xl object-contain bg-slate-900"
+                        />
+                      </div>
                     </div>
                   )}
                 </>
@@ -904,11 +1260,11 @@ export function StudentView({
             })()}
           </section>
 
-          {/* 5. Diskusi Live Meet */}
-          <section className="bg-white border border-slate-200 rounded-xl p-5 space-y-3">
+          {/* 5. Diskusi Kelas */}
+          <section className="bg-white border border-slate-200 rounded-xl p-5 space-y-4">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <h2 className="text-base font-semibold text-slate-900">
-                5. {ACTIVITY_LABELS.discussion}
+                5. Diskusi Kelas — Pertemuan {activeMeeting.orderNumber}
               </h2>
               {discRecord ? (
                 <span className="inline-flex items-center gap-1.5 text-xs font-medium text-emerald-700">
@@ -916,47 +1272,169 @@ export function StudentView({
                   Selesai
                 </span>
               ) : (
-                <span className="text-xs text-slate-500">Wajib diselesaikan</span>
+                <span className="text-xs text-slate-500">Jawab secara tertulis</span>
               )}
             </div>
-            <p className="text-sm text-slate-700 font-medium">{activeMeeting.discussion.topic}</p>
-            <p className="text-xs text-slate-500">{activeMeeting.discussion.scheduleText}</p>
-            <LinkBadge url={activeMeeting.discussion.meetUrl} showHost />
 
-            {discRecord && (
-              <p className="text-xs font-mono text-slate-500 tabular-nums">
-                Partisipasi tercatat: {formatDateTimeId(discRecord.joinedAt)}
-                {discRecord.score !== undefined && discRecord.score !== null ? ` · Nilai: ${discRecord.score}` : ''}
-              </p>
-            )}
+            {(() => {
+              const meetingThreads = getDiscussionThreads(
+                state,
+                activeMeeting.subjectId,
+                activeMeeting.classId,
+                activeMeeting.id
+              );
 
-            <div className="flex flex-col sm:flex-row gap-2.5 pt-1">
-              <a
-                href={activeMeeting.discussion.meetUrl}
-                target="_blank"
-                rel="noopener noreferrer"
-                className="inline-flex items-center justify-center gap-1.5 rounded-lg border border-slate-300 px-4 py-2 text-sm font-medium text-slate-800 hover:bg-slate-50 whitespace-nowrap"
-              >
-                <span>Buka Ruang Meet</span>
-                <ExternalLink className="h-3.5 w-3.5" aria-hidden="true" />
-              </a>
-              <input
-                type="text"
-                aria-label="Ringkasan partisipasi diskusi"
-                value={discussionNote}
-                onChange={(e) => setDiscussionNote(e.target.value)}
-                placeholder="Tulis pertanyaan/catatan diskusi (opsional)"
-                className="flex-1 min-w-0 rounded-lg border border-slate-300 px-3 py-2 text-sm focus:border-teal-700 focus:outline-none"
-              />
-              <button
-                type="button"
-                onClick={() => handleConfirmDiscussion(activeMeeting)}
-                className="rounded-lg bg-[#0F766E] px-4 py-2 text-sm font-medium text-white hover:bg-[#115E59] cursor-pointer whitespace-nowrap"
-              >
-                {discRecord ? 'Perbarui Kehadiran' : 'Tandai Partisipasi Diskusi'}
-              </button>
-            </div>
+              return (
+                <div className="space-y-4">
+                  {/* Pertanyaan pemantik pertemuan (ditampilkan jika belum ada thread khusus) */}
+                  {meetingThreads.length === 0 && (
+                    <div className="space-y-3 rounded-xl border border-slate-200 bg-slate-50/70 p-4">
+                      <p className="text-sm text-slate-900 font-medium whitespace-pre-wrap">
+                        {activeMeeting.discussion.topic}
+                      </p>
+                      {activeMeeting.discussion.scheduleText && (
+                        <p className="text-xs text-slate-500">
+                          {activeMeeting.discussion.scheduleText}
+                        </p>
+                      )}
+                      {activeMeeting.discussion.promptImageUrl && (
+                        <img
+                          src={activeMeeting.discussion.promptImageUrl}
+                          alt="Gambar pemantik diskusi pertemuan"
+                          referrerPolicy="no-referrer"
+                          className="max-h-56 w-full max-w-md rounded-xl object-cover border border-slate-200"
+                        />
+                      )}
+                      {activeMeeting.discussion.referenceUrl &&
+                        validateHttpsUrl(activeMeeting.discussion.referenceUrl).valid && (
+                          <div className="flex flex-wrap items-center gap-2.5 pt-0.5">
+                            <LinkBadge url={activeMeeting.discussion.referenceUrl} />
+                            <a
+                              href={activeMeeting.discussion.referenceUrl}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              className="inline-flex items-center gap-1.5 rounded-lg border border-blue-200 bg-white px-3 py-1.5 text-xs font-medium text-blue-700 hover:bg-blue-50 transition-colors"
+                            >
+                              <span>Buka Bahan Diskusi</span>
+                              <ExternalLink className="h-3.5 w-3.5" aria-hidden="true" />
+                            </a>
+                          </div>
+                        )}
+                      <div className="flex flex-col sm:flex-row gap-2.5 pt-1">
+                        <input
+                          type="text"
+                          aria-label="Jawaban teks diskusi pertemuan"
+                          value={discussionNote}
+                          onChange={(e) => setDiscussionNote(e.target.value)}
+                          placeholder="Tulis jawabanmu terhadap pertanyaan guru di sini..."
+                          className="flex-1 min-w-0 rounded-xl border border-slate-300 bg-white px-3.5 py-2 text-sm focus:border-blue-600 focus:outline-none"
+                        />
+                        <button
+                          type="button"
+                          onClick={() => handleConfirmDiscussion(activeMeeting)}
+                          className="rounded-xl bg-[#1D4ED8] px-4 py-2 text-sm font-medium text-white hover:bg-[#1E40AF] cursor-pointer whitespace-nowrap"
+                        >
+                          {discRecord ? 'Perbarui Jawaban' : 'Kirim Jawaban'}
+                        </button>
+                      </div>
+                    </div>
+                  )}
+
+                  {discRecord && (
+                    <p className="text-xs font-mono text-slate-500 tabular-nums">
+                      Partisipasi tercatat: {formatDateTimeId(discRecord.joinedAt)}
+                      {discRecord.score !== undefined && discRecord.score !== null ? ` · Nilai: ${discRecord.score}` : ''}
+                    </p>
+                  )}
+
+                  {meetingThreads.length > 0 && (
+                    <div className="space-y-2.5">
+                      <p className="text-xs text-slate-600">
+                        {activeMeeting.discussion.scheduleText || 'Tuliskan jawabanmu dan saling tanggapi pendapat teman secara sopan.'}
+                      </p>
+                      <DiscussionBoard
+                        mode="student"
+                        compact
+                        currentUser={currentUser}
+                        users={state.users}
+                        meetings={activeSubjectBundle.meetings}
+                        threads={meetingThreads}
+                        totalClassStudents={
+                          state.users.filter((u) => u.role === 'siswa' && u.classId === classId).length
+                        }
+                        onReplyThread={handleReplyDiscussionThread}
+                      />
+                    </div>
+                  )}
+                </div>
+              );
+            })()}
           </section>
+
+          {/* 6. Pertemuan Online (Google Meet · Opsional) */}
+          {(() => {
+            const rawMeetUrl =
+              activeMeeting.onlineMeet?.url?.trim() ||
+              activeMeeting.discussion.meetUrl?.trim() ||
+              '';
+            const meetCheck = validateHttpsUrl(rawMeetUrl, { required: false });
+            const meetUrl = rawMeetUrl && meetCheck.valid ? meetCheck.normalized : '';
+            const meetSchedule = activeMeeting.onlineMeet?.scheduleText?.trim() || '';
+            const meetNote = activeMeeting.onlineMeet?.note?.trim() || '';
+
+            return (
+              <section className="bg-white border border-slate-200 rounded-xl p-5 space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-2.5">
+                    <span className="inline-flex h-8 w-8 items-center justify-center rounded-lg bg-blue-50 text-blue-700 shrink-0">
+                      <Video className="h-4 w-4" aria-hidden="true" />
+                    </span>
+                    <div>
+                      <h2 className="text-base font-semibold text-slate-900">
+                        6. Pertemuan Online (Google Meet · Opsional)
+                      </h2>
+                      <p className="text-xs text-slate-500">
+                        Opsional · jika membutuhkan pertemuan secara online
+                      </p>
+                    </div>
+                  </div>
+                  <span className="inline-flex items-center rounded-md border border-slate-200 bg-slate-50 px-2.5 py-1 text-xs font-medium text-slate-600">
+                    Opsional
+                  </span>
+                </div>
+
+                {meetUrl ? (
+                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 rounded-xl border border-blue-100 bg-blue-50/50 p-4">
+                    <div className="space-y-1 min-w-0">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <LinkBadge url={meetUrl} showHost />
+                        {meetSchedule && (
+                          <span className="text-xs font-medium text-slate-700">
+                            {meetSchedule}
+                          </span>
+                        )}
+                      </div>
+                      {meetNote && <p className="text-xs text-slate-600">{meetNote}</p>}
+                    </div>
+                    <a
+                      href={meetUrl}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="inline-flex items-center justify-center gap-2 rounded-xl bg-[#1D4ED8] px-4 py-2 text-sm font-medium text-white hover:bg-[#1E40AF] transition-colors whitespace-nowrap shrink-0"
+                    >
+                      <Video className="h-4 w-4" aria-hidden="true" />
+                      <span>Gabung Google Meet</span>
+                      <ExternalLink className="h-3.5 w-3.5" aria-hidden="true" />
+                    </a>
+                  </div>
+                ) : (
+                  <p className="text-xs text-slate-500 rounded-lg border border-dashed border-slate-200 bg-slate-50/60 px-3.5 py-2.5">
+                    Guru belum menambahkan jadwal Google Meet untuk pertemuan ini.
+                  </p>
+                )}
+              </section>
+            );
+          })()}
         </div>
       </div>
     );
@@ -968,7 +1446,7 @@ export function StudentView({
       <div>
         <button
           type="button"
-          onClick={() => setSelectedSubjectId(null)}
+          onClick={() => onSelectSubjectId(null)}
           className="inline-flex items-center gap-1.5 text-xs font-medium text-teal-700 hover:underline cursor-pointer mb-2"
         >
           <ArrowLeft className="h-3.5 w-3.5" aria-hidden="true" />
@@ -1063,18 +1541,12 @@ export function StudentView({
                     type="button"
                     disabled={locked}
                     onClick={() => {
-                      setSelectedMeetingId(meeting.id);
-                      const existingSub = state.assignmentSubmissions.find(
-                        (s) => s.meetingId === meeting.id && s.studentId === currentUser.id
-                      );
-                      setTaskUrlInput(existingSub?.answerUrl ?? '');
-                      setTaskNoteInput(existingSub?.note ?? '');
-                      setTaskError('');
+                      onSelectMeetingId(meeting.id);
                     }}
-                    className={`rounded-lg px-4 py-2 text-sm font-medium whitespace-nowrap transition-colors ${
+                    className={`rounded-xl px-4 py-2 text-sm font-medium whitespace-nowrap transition-colors ${
                       locked
                         ? 'bg-slate-200 text-slate-500 cursor-not-allowed'
-                        : 'bg-[#0F766E] text-white hover:bg-[#115E59] cursor-pointer'
+                        : 'bg-[#1D4ED8] text-white hover:bg-[#1E40AF] cursor-pointer'
                     }`}
                   >
                     {locked

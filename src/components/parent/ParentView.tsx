@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useMemo } from 'react';
 import type { LMSState, UserAccount } from '../../types/lms';
 import {
   computeOverallSubjectPercent,
@@ -11,6 +11,9 @@ import {
 interface ParentViewProps {
   currentUser: UserAccount;
   state: LMSState;
+  selectedChildId: string;
+  onSelectChildId: (id: string) => void;
+  selectedSubjectId: string;
 }
 
 type ParentStatusKey = 'none' | 'pending' | 'remedial' | 'passed';
@@ -40,12 +43,16 @@ function getStatusBadge(status: ParentStatusKey): { label: string; className: st
   }
 }
 
-export function ParentView({ currentUser, state }: ParentViewProps) {
+export function ParentView({
+  currentUser,
+  state,
+  selectedChildId,
+  onSelectChildId,
+  selectedSubjectId,
+}: ParentViewProps) {
   const linkedStudents = state.users.filter(
     (u) => u.role === 'siswa' && (currentUser.linkedStudentIds ?? []).includes(u.id)
   );
-  const [selectedChildId, setSelectedChildId] = useState<string>(linkedStudents[0]?.id ?? '');
-  const [selectedSubjectId, setSelectedSubjectId] = useState<string>('all');
 
   const child =
     linkedStudents.find((s) => s.id === selectedChildId) ?? linkedStudents[0] ?? null;
@@ -120,45 +127,29 @@ export function ParentView({ currentUser, state }: ParentViewProps) {
             Pantauan Belajar Anak
           </h1>
           <p className="mt-1 text-sm text-slate-600">
-            {child.name} · Kelas {childClass?.name ?? '—'} · NISN{' '}
+            {child.name} · Kelas {childClass?.name ?? '—'} · NIS{' '}
             <span className="font-mono tabular-nums">{child.identifier}</span>
           </p>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2.5">
-          {linkedStudents.length > 1 && (
-            <div className="flex items-center gap-1 p-1 bg-slate-200/70 rounded-lg w-fit">
-              {linkedStudents.map((s) => (
-                <button
-                  key={s.id}
-                  type="button"
-                  onClick={() => setSelectedChildId(s.id)}
-                  className={`px-3 py-1.5 text-xs font-medium rounded-md cursor-pointer whitespace-nowrap ${
-                    s.id === child.id
-                      ? 'bg-white text-slate-900 shadow-sm'
-                      : 'text-slate-600 hover:text-slate-900'
-                  }`}
-                >
-                  {s.name}
-                </button>
-              ))}
-            </div>
-          )}
-
-          <select
-            aria-label="Filter mata pelajaran"
-            value={activeSubjectFilter}
-            onChange={(e) => setSelectedSubjectId(e.target.value)}
-            className="w-full sm:w-auto rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm font-medium text-slate-800 focus:border-teal-700 focus:outline-none focus:ring-2 focus:ring-teal-700/20"
-          >
-            <option value="all">Semua Mata Pelajaran</option>
-            {enrolledSubjects.map((sub) => (
-              <option key={sub.id} value={sub.id}>
-                {sub.name}
-              </option>
+        {linkedStudents.length > 1 && (
+          <div className="flex items-center gap-1 p-1 bg-slate-200/70 rounded-lg w-fit">
+            {linkedStudents.map((s) => (
+              <button
+                key={s.id}
+                type="button"
+                onClick={() => onSelectChildId(s.id)}
+                className={`px-3 py-1.5 text-xs font-medium rounded-md cursor-pointer whitespace-nowrap ${
+                  s.id === child.id
+                    ? 'bg-white text-slate-900 shadow-sm'
+                    : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                {s.name}
+              </button>
             ))}
-          </select>
-        </div>
+          </div>
+        )}
       </div>
 
       {/* Progres per mata pelajaran */}
@@ -191,18 +182,19 @@ export function ParentView({ currentUser, state }: ParentViewProps) {
         </div>
       </section>
 
-      {/* Status Tugas (tanpa kolom angka nilai, hanya status ketuntasan) */}
+      {/* Status Tugas Harian (tanpa kolom angka nilai, dengan catatan guru) */}
       <section className="bg-white border border-slate-200 rounded-xl overflow-hidden">
         <div className="px-5 py-4 border-b border-slate-200">
           <h2 className="text-base font-semibold text-slate-900">Status Tugas Harian</h2>
         </div>
         <div className="overflow-x-auto">
-          <table className="w-full text-sm text-left min-w-[520px]">
+          <table className="w-full text-sm text-left min-w-[680px]">
             <thead className="bg-slate-50 border-b border-slate-200 text-xs font-medium text-slate-600">
               <tr>
                 <th className="px-5 py-3">Mata Pelajaran & Tugas</th>
-                <th className="px-5 py-3">Waktu Kirim</th>
-                <th className="px-5 py-3 text-right">Status Ketuntasan</th>
+                <th className="px-4 py-3 whitespace-nowrap">Waktu Kirim</th>
+                <th className="px-4 py-3 whitespace-nowrap">Status Ketuntasan</th>
+                <th className="px-5 py-3 min-w-[220px]">Catatan Guru</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100">
@@ -224,20 +216,24 @@ export function ParentView({ currentUser, state }: ParentViewProps) {
                   }
                 }
                 const badge = getStatusBadge(statusKey);
+                const teacherNote = submission?.feedback?.trim() ?? '';
 
                 return (
-                  <tr key={m.id}>
+                  <tr key={m.id} className="align-top hover:bg-slate-50/60">
                     <td className="px-5 py-3">
                       <p className="font-medium text-slate-900">{m.assignment.title}</p>
                       <p className="text-xs text-slate-500">
                         {sub?.name} · Pertemuan {m.orderNumber}
                       </p>
                     </td>
-                    <td className="px-5 py-3 font-mono text-xs text-slate-500 tabular-nums whitespace-nowrap">
+                    <td className="px-4 py-3 font-mono text-xs text-slate-500 tabular-nums whitespace-nowrap">
                       {submission ? formatDateTimeId(submission.submittedAt) : '—'}
                     </td>
-                    <td className={`px-5 py-3 text-xs text-right whitespace-nowrap ${badge.className}`}>
+                    <td className={`px-4 py-3 text-xs whitespace-nowrap ${badge.className}`}>
                       {badge.label}
+                    </td>
+                    <td className="px-5 py-3 text-xs text-slate-700 leading-relaxed">
+                      {teacherNote ? teacherNote : <span className="text-slate-400">—</span>}
                     </td>
                   </tr>
                 );
@@ -247,77 +243,96 @@ export function ParentView({ currentUser, state }: ParentViewProps) {
         </div>
       </section>
 
-      <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-        {/* Log Presensi Harian */}
-        <section className="bg-white border border-slate-200 rounded-xl p-5">
-          <h2 className="text-base font-semibold text-slate-900 mb-3">Log Presensi Harian</h2>
-          {attendanceLogs.length === 0 ? (
-            <p className="text-sm text-slate-500">
-              Belum ada catatan presensi pada mata pelajaran ini.
-            </p>
-          ) : (
-            <ul className="divide-y divide-slate-100">
-              {attendanceLogs.map((att) => {
-                const meeting = state.meetings.find((m) => m.id === att.meetingId);
-                const subject = state.subjects.find((s) => s.id === meeting?.subjectId);
-                return (
-                  <li key={att.id} className="py-2.5 flex items-center justify-between gap-3 text-sm">
-                    <div className="min-w-0">
-                      <p className="font-medium text-slate-900 truncate">
-                        {subject?.name} · P{meeting?.orderNumber}
-                      </p>
-                      <p className="font-mono text-xs text-slate-500 tabular-nums">
-                        {formatDateTimeId(att.recordedAt)}
-                      </p>
-                    </div>
-                    <span className="text-xs font-medium capitalize text-emerald-700 shrink-0">
-                      {att.status}
-                    </span>
-                  </li>
-                );
-              })}
-            </ul>
-          )}
-        </section>
+      {/* Status Ketuntasan Kuis (tanpa angka nilai, dengan catatan guru) */}
+      <section className="bg-white border border-slate-200 rounded-xl overflow-hidden">
+        <div className="px-5 py-4 border-b border-slate-200">
+          <h2 className="text-base font-semibold text-slate-900">Status Ketuntasan Kuis</h2>
+        </div>
+        <div className="overflow-x-auto">
+          <table className="w-full text-sm text-left min-w-[680px]">
+            <thead className="bg-slate-50 border-b border-slate-200 text-xs font-medium text-slate-600">
+              <tr>
+                <th className="px-5 py-3">Kuis & Pertemuan</th>
+                <th className="px-4 py-3 whitespace-nowrap">Waktu Kirim</th>
+                <th className="px-4 py-3 whitespace-nowrap">Status Ketuntasan</th>
+                <th className="px-5 py-3 min-w-[220px]">Catatan Guru</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-slate-100">
+              {quizLogs.length === 0 ? (
+                <tr>
+                  <td colSpan={4} className="px-5 py-6 text-center text-sm text-slate-500">
+                    Belum ada pengerjaan kuis pada mata pelajaran ini.
+                  </td>
+                </tr>
+              ) : (
+                quizLogs.map((qz) => {
+                  const meeting = state.meetings.find((m) => m.id === qz.meetingId);
+                  const subject = state.subjects.find((s) => s.id === meeting?.subjectId);
+                  const minScore = meeting
+                    ? getMeetingMinQuizScore(meeting, state.config.minQuizScore)
+                    : state.config.minQuizScore;
+                  const quizState = getQuizVerificationState(qz, minScore);
+                  const badge = getStatusBadge(quizState);
+                  const teacherNote = qz.teacherFeedback?.trim() ?? '';
 
-        {/* Status Ketuntasan Kuis (tanpa angka nilai, hanya status) */}
-        <section className="bg-white border border-slate-200 rounded-xl p-5">
-          <h2 className="text-base font-semibold text-slate-900 mb-3">Status Ketuntasan Kuis</h2>
-          {quizLogs.length === 0 ? (
-            <p className="text-sm text-slate-500">
-              Belum ada pengerjaan kuis pada mata pelajaran ini.
-            </p>
-          ) : (
-            <ul className="divide-y divide-slate-100">
-              {quizLogs.map((qz) => {
-                const meeting = state.meetings.find((m) => m.id === qz.meetingId);
-                const subject = state.subjects.find((s) => s.id === meeting?.subjectId);
-                const minScore = meeting
-                  ? getMeetingMinQuizScore(meeting, state.config.minQuizScore)
-                  : state.config.minQuizScore;
-                const quizState = getQuizVerificationState(qz, minScore);
-                const badge = getStatusBadge(quizState);
+                  return (
+                    <tr key={qz.id} className="align-top hover:bg-slate-50/60">
+                      <td className="px-5 py-3">
+                        <p className="font-medium text-slate-900">{meeting?.quiz.title ?? 'Kuis'}</p>
+                        <p className="text-xs text-slate-500 tabular-nums">
+                          {subject?.name} · Pertemuan {meeting?.orderNumber ?? '—'}
+                        </p>
+                      </td>
+                      <td className="px-4 py-3 font-mono text-xs text-slate-500 tabular-nums whitespace-nowrap">
+                        {formatDateTimeId(qz.submittedAt)}
+                      </td>
+                      <td className={`px-4 py-3 text-xs whitespace-nowrap ${badge.className}`}>
+                        {badge.label}
+                      </td>
+                      <td className="px-5 py-3 text-xs text-slate-700 leading-relaxed">
+                        {teacherNote ? teacherNote : <span className="text-slate-400">—</span>}
+                      </td>
+                    </tr>
+                  );
+                })
+              )}
+            </tbody>
+          </table>
+        </div>
+      </section>
 
-                return (
-                  <li key={qz.id} className="py-2.5 flex items-center justify-between gap-3 text-sm">
-                    <div className="min-w-0">
-                      <p className="font-medium text-slate-900 truncate">
-                        {meeting?.quiz.title ?? 'Kuis'}
-                      </p>
-                      <p className="text-xs text-slate-500 tabular-nums">
-                        {subject?.name} · P{meeting?.orderNumber ?? '—'} · {formatDateTimeId(qz.submittedAt)}
-                      </p>
-                    </div>
-                    <span className={`text-xs whitespace-nowrap shrink-0 ${badge.className}`}>
-                      {badge.label}
-                    </span>
-                  </li>
-                );
-              })}
-            </ul>
-          )}
-        </section>
-      </div>
+      {/* Log Presensi Harian */}
+      <section className="bg-white border border-slate-200 rounded-xl p-5">
+        <h2 className="text-base font-semibold text-slate-900 mb-3">Log Presensi Harian</h2>
+        {attendanceLogs.length === 0 ? (
+          <p className="text-sm text-slate-500">
+            Belum ada catatan presensi pada mata pelajaran ini.
+          </p>
+        ) : (
+          <ul className="divide-y divide-slate-100">
+            {attendanceLogs.map((att) => {
+              const meeting = state.meetings.find((m) => m.id === att.meetingId);
+              const subject = state.subjects.find((s) => s.id === meeting?.subjectId);
+              return (
+                <li key={att.id} className="py-2.5 flex items-center justify-between gap-3 text-sm">
+                  <div className="min-w-0">
+                    <p className="font-medium text-slate-900 truncate">
+                      {subject?.name} · P{meeting?.orderNumber}
+                    </p>
+                    <p className="font-mono text-xs text-slate-500 tabular-nums">
+                      {formatDateTimeId(att.recordedAt)}
+                    </p>
+                  </div>
+                  <span className="text-xs font-medium capitalize text-emerald-700 shrink-0">
+                    {att.status}
+                  </span>
+                </li>
+              );
+            })}
+          </ul>
+        )}
+      </section>
     </div>
   );
 }
