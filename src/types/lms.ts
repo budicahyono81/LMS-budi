@@ -5,6 +5,21 @@ export type UserRole =
   | 'siswa'
   | 'orang_tua';
 
+export interface SessionPolicy {
+  enabled: boolean;
+  studentParentMaxDays: number; // 1–30 hari (default 14)
+  staffMaxHours: number; // 1–72 jam (default 24)
+  staffIdleMinutes: number; // 0 (nonaktif) atau 15–480 menit (default 180)
+}
+
+export interface StoredSessionMeta {
+  userId: string;
+  loginAt: string; // ISO timestamp
+  lastActiveAt: string; // ISO timestamp
+  sharedDevice: boolean;
+  authMode?: 'local' | 'google';
+}
+
 export interface SchoolConfig {
   schoolName: string;
   schoolLogoUrl?: string;
@@ -14,6 +29,7 @@ export interface SchoolConfig {
   meetingsEnabled: boolean;
   minQuizScore: number;
   strictSequentialLocking: boolean;
+  sessionPolicy?: SessionPolicy;
 }
 
 export interface UserAccount {

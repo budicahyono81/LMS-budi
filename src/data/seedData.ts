@@ -18,6 +18,12 @@ export const INITIAL_LMS_STATE: LMSState = {
     meetingsEnabled: true,
     minQuizScore: 75,
     strictSequentialLocking: true,
+    sessionPolicy: {
+      enabled: true,
+      studentParentMaxDays: 14,
+      staffMaxHours: 24,
+      staffIdleMinutes: 180,
+    },
   },
   users: [
     {

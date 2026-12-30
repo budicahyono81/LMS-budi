@@ -47,7 +47,7 @@ export function AppShell({
               iconClassName="h-5 w-5 text-blue-700"
             />
             <span className="font-display text-[15px] font-semibold tracking-tight text-slate-900 whitespace-nowrap truncate">
-              LMS Sekolah Ringan
+              LMS Pawitikra
             </span>
           </div>
           <button

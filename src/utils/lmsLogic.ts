@@ -12,6 +12,8 @@ import type {
   QuizQuestion,
   QuizQuestionType,
   SchoolClass,
+  SessionPolicy,
+  StoredSessionMeta,
   StudentMeetingProgress,
   UserAccount,
   UserRole,
@@ -2114,6 +2116,7 @@ export function parseBackupJson(rawJson: string):
       meetingsEnabled: rawConfig.meetingsEnabled !== false,
       strictSequentialLocking: rawConfig.strictSequentialLocking !== false,
       minQuizScore: Math.max(0, Math.min(100, Number(rawConfig.minQuizScore) || 75)),
+      sessionPolicy: normalizeSessionPolicy(rawConfig.sessionPolicy),
     },
     users: rawUsers.map((u) => ({
       ...u,
@@ -3167,6 +3170,97 @@ export function getHolidayWarningForDate(
     return `${getWeekdayNameId(dateStr)}, ${formatDateId(dateStr)} adalah hari libur akhir pekan.`;
   }
   return null;
+}
+
+export const DEFAULT_SESSION_POLICY: SessionPolicy = {
+  enabled: true,
+  studentParentMaxDays: 14,
+  staffMaxHours: 24,
+  staffIdleMinutes: 180,
+};
+
+function clampInt(value: unknown, min: number, max: number, fallback: number): number {
+  const num = Number(value);
+  if (!Number.isFinite(num)) return fallback;
+  return Math.max(min, Math.min(max, Math.round(num)));
+}
+
+/**
+ * Menormalkan kebijakan batas waktu sesi ke rentang aman agar konsisten dengan aturan validasi cloud.
+ */
+export function normalizeSessionPolicy(raw?: Partial<SessionPolicy> | null): SessionPolicy {
+  return {
+    enabled: raw?.enabled !== false,
+    studentParentMaxDays: clampInt(
+      raw?.studentParentMaxDays,
+      1,
+      30,
+      DEFAULT_SESSION_POLICY.studentParentMaxDays
+    ),
+    staffMaxHours: clampInt(raw?.staffMaxHours, 1, 72, DEFAULT_SESSION_POLICY.staffMaxHours),
+    staffIdleMinutes: clampInt(
+      raw?.staffIdleMinutes,
+      0,
+      480,
+      DEFAULT_SESSION_POLICY.staffIdleMinutes
+    ),
+  };
+}
+
+export function isStaffRole(role: UserRole): boolean {
+  return role === 'super_admin' || role === 'kepala_sekolah' || role === 'guru';
+}
+
+export interface SessionExpiryResult {
+  expired: boolean;
+  reason: 'max_duration' | 'idle_timeout' | null;
+  message: string | null;
+}
+
+/**
+ * Mengecek apakah sesi aktif sudah melewati batas durasi maksimal atau batas tidak aktif (khusus staff).
+ */
+export function evaluateSessionExpiry(
+  meta: StoredSessionMeta,
+  role: UserRole,
+  rawPolicy?: Partial<SessionPolicy> | null,
+  nowMs: number = Date.now()
+): SessionExpiryResult {
+  const policy = normalizeSessionPolicy(rawPolicy);
+  if (!policy.enabled) {
+    return { expired: false, reason: null, message: null };
+  }
+
+  const loginMs = Date.parse(meta.loginAt);
+  const lastActiveMs = Date.parse(meta.lastActiveAt);
+
+  if (Number.isFinite(loginMs)) {
+    const maxMs = isStaffRole(role)
+      ? policy.staffMaxHours * 60 * 60 * 1000
+      : policy.studentParentMaxDays * 24 * 60 * 60 * 1000;
+    if (nowMs - loginMs >= maxMs) {
+      return {
+        expired: true,
+        reason: 'max_duration',
+        message: isStaffRole(role)
+          ? `Sesi Anda berakhir otomatis setelah ${policy.staffMaxHours} jam. Silakan masuk kembali.`
+          : `Sesi Anda berakhir otomatis setelah ${policy.studentParentMaxDays} hari. Silakan masuk kembali.`,
+      };
+    }
+  }
+
+  if (isStaffRole(role) && policy.staffIdleMinutes > 0 && Number.isFinite(lastActiveMs)) {
+    const idleMs = policy.staffIdleMinutes * 60 * 1000;
+    if (nowMs - lastActiveMs >= idleMs) {
+      return {
+        expired: true,
+        reason: 'idle_timeout',
+        message: `Sesi Anda berakhir otomatis karena tidak aktif selama ${policy.staffIdleMinutes} menit. Silakan masuk kembali.`,
+      };
+    }
+  }
+
+  return { expired: false, reason: null, message: null };
 }
 
 

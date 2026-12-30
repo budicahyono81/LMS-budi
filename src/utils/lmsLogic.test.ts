@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  DEFAULT_SESSION_POLICY,
   DEFAULT_USER_PASSWORD,
   applyClassPromotion,
   authenticateUser,
@@ -24,6 +25,7 @@ import {
   deleteMeetingCascade,
   detectLinkSource,
   evaluateJsonQuizSubmission,
+  evaluateSessionExpiry,
   formatPromotedClassName,
   getDerivedMeetingCalendarItems,
   getDiscussionSummaryForClass,
@@ -45,6 +47,7 @@ import {
   isWeekendDate,
   mergeNationalHolidayEvents,
   moveCalendarEventToDate,
+  normalizeSessionPolicy,
   parseBackupJson,
   parseQuizFromSpreadsheetText,
   parseQuizFromWordText,
@@ -1640,6 +1643,79 @@ test('calendar visibility, derived meetings, and backup/reset support calendarEv
   }
 
   assert.deepEqual(buildResetLMSState(state, 'adm-1').calendarEvents, []);
+});
+
+test('normalizeSessionPolicy clamps invalid values safely to recommended bounds', () => {
+  assert.deepEqual(normalizeSessionPolicy(undefined), DEFAULT_SESSION_POLICY);
+  assert.deepEqual(
+    normalizeSessionPolicy({
+      enabled: false,
+      studentParentMaxDays: 99,
+      staffMaxHours: 0,
+      staffIdleMinutes: 9999,
+    }),
+    {
+      enabled: false,
+      studentParentMaxDays: 30,
+      staffMaxHours: 1,
+      staffIdleMinutes: 480,
+    }
+  );
+});
+
+test('evaluateSessionExpiry enforces role-specific max duration and staff idle timeout', () => {
+  const base = Date.parse('2026-12-29T08:00:00.000Z');
+  const meta = {
+    userId: 'u1',
+    loginAt: new Date(base).toISOString(),
+    lastActiveAt: new Date(base).toISOString(),
+    sharedDevice: false,
+  };
+  const policy = {
+    enabled: true,
+    studentParentMaxDays: 14,
+    staffMaxHours: 24,
+    staffIdleMinutes: 180,
+  };
+
+  // Student stays signed in after 13 days even with no activity updates
+  assert.equal(
+    evaluateSessionExpiry(meta, 'siswa', policy, base + 13 * 24 * 60 * 60 * 1000).expired,
+    false
+  );
+  // Student expires at 14 days
+  const stuExpired = evaluateSessionExpiry(meta, 'siswa', policy, base + 14 * 24 * 60 * 60 * 1000);
+  assert.equal(stuExpired.expired, true);
+  assert.equal(stuExpired.reason, 'max_duration');
+
+  // Parent follows same student/parent duration
+  assert.equal(
+    evaluateSessionExpiry(meta, 'orang_tua', policy, base + 14 * 24 * 60 * 60 * 1000).reason,
+    'max_duration'
+  );
+
+  // Staff expires on idle timeout after 180 minutes
+  const staffIdle = evaluateSessionExpiry(meta, 'guru', policy, base + 180 * 60 * 1000);
+  assert.equal(staffIdle.expired, true);
+  assert.equal(staffIdle.reason, 'idle_timeout');
+
+  // Staff stays active if lastActiveAt is recent (< 180m) and total < 24h
+  const activeMeta = { ...meta, lastActiveAt: new Date(base + 22 * 60 * 60 * 1000).toISOString() };
+  assert.equal(
+    evaluateSessionExpiry(activeMeta, 'super_admin', policy, base + 23 * 60 * 60 * 1000).expired,
+    false
+  );
+  // Staff expires at 24h even if recently active
+  const maxMeta = { ...meta, lastActiveAt: new Date(base + 23.9 * 60 * 60 * 1000).toISOString() };
+  const staffMax = evaluateSessionExpiry(maxMeta, 'kepala_sekolah', policy, base + 24 * 60 * 60 * 1000);
+  assert.equal(staffMax.expired, true);
+  assert.equal(staffMax.reason, 'max_duration');
+
+  // Disabled policy never expires
+  assert.equal(
+    evaluateSessionExpiry(meta, 'guru', { ...policy, enabled: false }, base + 365 * 24 * 60 * 60 * 1000).expired,
+    false
+  );
 });
 
 

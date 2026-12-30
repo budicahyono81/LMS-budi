@@ -87,7 +87,7 @@ export const CHANGELOG_ENTRIES: ChangelogEntry[] = [
     version: '1.0.0',
     schemaVersion: 1,
     releasedAt: '2026-12-01',
-    title: 'Rilis Awal LMS Sekolah Ringan',
+    title: 'Rilis Awal LMS Pawitikra',
     type: 'major',
     highlights: [
       'Portal 5 peran (Super Admin, Kepala Sekolah, Guru, Siswa, Orang Tua) berbasis tautan hemat kuota.',
@@ -343,7 +343,7 @@ export function parsePatchPackage(
     return {
       ok: false,
       error:
-        'File ini bukan paket patch LMS Sekolah Ringan. Jika ingin memulihkan seluruh data, gunakan menu Backup & Restore.',
+        'File ini bukan paket patch LMS Pawitikra. Jika ingin memulihkan seluruh data, gunakan menu Backup & Restore.',
     };
   }
 

@@ -6,21 +6,26 @@ import { SMP_STUDENT_BANNER_IMG } from '../utils/subjectVisuals';
 
 interface LoginViewProps {
   config: SchoolConfig;
-  onLogin: (identifier: string, password: string) => { ok: boolean; error?: string };
-  onGoogleLogin?: () => Promise<{ ok: boolean; error?: string }>;
+  onLogin: (
+    identifier: string,
+    password: string,
+    options?: { sharedDevice?: boolean }
+  ) => { ok: boolean; error?: string };
+  onGoogleLogin?: (options?: { sharedDevice?: boolean }) => Promise<{ ok: boolean; error?: string }>;
 }
 
 export function LoginView({ config, onLogin, onGoogleLogin }: LoginViewProps) {
   const [identifier, setIdentifier] = useState('');
   const [password, setPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
+  const [sharedDevice, setSharedDevice] = useState(false);
   const [error, setError] = useState('');
   const [isGoogleLoading, setIsGoogleLoading] = useState(false);
   const [heroError, setHeroError] = useState(false);
 
   const handleSubmit = (event: FormEvent) => {
     event.preventDefault();
-    const res = onLogin(identifier, password);
+    const res = onLogin(identifier, password, { sharedDevice });
     if (!res.ok) {
       setError(res.error ?? 'Email atau kata sandi tidak sesuai.');
       return;
@@ -33,7 +38,7 @@ export function LoginView({ config, onLogin, onGoogleLogin }: LoginViewProps) {
     setError('');
     setIsGoogleLoading(true);
     try {
-      const res = await onGoogleLogin();
+      const res = await onGoogleLogin({ sharedDevice });
       if (!res.ok && res.error) {
         setError(res.error);
       }
@@ -71,7 +76,7 @@ export function LoginView({ config, onLogin, onGoogleLogin }: LoginViewProps) {
               iconClassName="h-5 w-5 text-sky-300"
             />
             <span className="font-display text-lg font-semibold tracking-tight whitespace-nowrap">
-              LMS Sekolah Ringan
+              LMS Pawitikra
             </span>
           </div>
         </div>
@@ -99,7 +104,7 @@ export function LoginView({ config, onLogin, onGoogleLogin }: LoginViewProps) {
               sizeClass="h-8 w-8"
               iconClassName="h-5 w-5 text-blue-700"
             />
-            <span className="font-display text-base font-semibold tracking-tight">LMS Sekolah Ringan</span>
+            <span className="font-display text-base font-semibold tracking-tight">LMS Pawitikra</span>
           </div>
 
           <div className="hidden lg:flex items-center gap-3 mb-6">
@@ -181,6 +186,16 @@ export function LoginView({ config, onLogin, onGoogleLogin }: LoginViewProps) {
                 </button>
               </div>
             </div>
+
+            <label className="flex items-center gap-2 text-xs text-slate-600 cursor-pointer select-none">
+              <input
+                type="checkbox"
+                checked={sharedDevice}
+                onChange={(e) => setSharedDevice(e.target.checked)}
+                className="h-4 w-4 rounded border-slate-300 accent-[#1D4ED8]"
+              />
+              <span>Perangkat bersama (akhiri sesi saat browser ditutup)</span>
+            </label>
 
             {error && (
               <p role="alert" className="text-sm text-red-700 bg-red-50 border border-red-200 rounded-lg px-3 py-2">

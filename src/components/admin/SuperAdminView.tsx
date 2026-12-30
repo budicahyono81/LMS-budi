@@ -35,6 +35,7 @@ import {
   extractEntryYearFromAcademicYear,
   generateTemporaryPassword,
   hashPasswordLocal,
+  normalizeSessionPolicy,
   sanitizeUsername,
   suggestCohortCode,
   triggerCsvDownload,
@@ -100,6 +101,7 @@ export function SuperAdminView({
     }
     setLogoError('');
     const minScore = Math.max(0, Math.min(100, Number(configDraft.minQuizScore) || 0));
+    const normalizedPolicy = normalizeSessionPolicy(configDraft.sessionPolicy);
     onUpdateState((prev) => ({
       ...prev,
       config: {
@@ -109,9 +111,11 @@ export function SuperAdminView({
         npsn: configDraft.npsn.trim(),
         academicYear: configDraft.academicYear.trim(),
         minQuizScore: minScore,
+        sessionPolicy: normalizedPolicy,
       },
     }));
-    onNotify('Konfigurasi sekolah dan logo berhasil disimpan.');
+    setConfigDraft((prev) => ({ ...prev, sessionPolicy: normalizedPolicy }));
+    onNotify('Konfigurasi sekolah dan kebijakan sesi berhasil disimpan.');
   };
 
   // === Users CRUD state ===
@@ -766,6 +770,109 @@ export function SuperAdminView({
                 className="mt-1 h-4 w-4 rounded border-slate-300 accent-teal-700"
               />
             </label>
+          </div>
+
+          <div className="border-t border-slate-200 pt-5 space-y-4">
+            <label className="flex items-start justify-between gap-4 cursor-pointer">
+              <span>
+                <span className="block text-sm font-medium text-slate-900">
+                  Batas Waktu Sesi Otomatis
+                </span>
+                <span className="block text-xs text-slate-500 mt-0.5">
+                  Mengakhiri sesi secara otomatis agar akun tidak tertinggal aktif di perangkat bersama atau komputer lab.
+                </span>
+              </span>
+              <input
+                type="checkbox"
+                checked={normalizeSessionPolicy(configDraft.sessionPolicy).enabled}
+                onChange={(e) =>
+                  setConfigDraft((prev) => ({
+                    ...prev,
+                    sessionPolicy: {
+                      ...normalizeSessionPolicy(prev.sessionPolicy),
+                      enabled: e.target.checked,
+                    },
+                  }))
+                }
+                className="mt-1 h-4 w-4 rounded border-slate-300 accent-teal-700"
+              />
+            </label>
+
+            {normalizeSessionPolicy(configDraft.sessionPolicy).enabled && (
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 rounded-xl border border-slate-200 bg-slate-50/70 p-4">
+                <div>
+                  <label htmlFor="cfg-stu-days" className="block text-xs font-medium text-slate-700 mb-1">
+                    Siswa &amp; Orang Tua (Hari)
+                  </label>
+                  <input
+                    id="cfg-stu-days"
+                    type="number"
+                    min={1}
+                    max={30}
+                    value={normalizeSessionPolicy(configDraft.sessionPolicy).studentParentMaxDays}
+                    onChange={(e) =>
+                      setConfigDraft((prev) => ({
+                        ...prev,
+                        sessionPolicy: {
+                          ...normalizeSessionPolicy(prev.sessionPolicy),
+                          studentParentMaxDays: Number(e.target.value),
+                        },
+                      }))
+                    }
+                    className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm font-mono tabular-nums focus:border-teal-700 focus:outline-none focus:ring-2 focus:ring-teal-700/20"
+                  />
+                  <p className="mt-1 text-[11px] text-slate-500">Rekomendasi: 7–14 hari (1–30)</p>
+                </div>
+
+                <div>
+                  <label htmlFor="cfg-staff-hours" className="block text-xs font-medium text-slate-700 mb-1">
+                    Guru, Kepsek &amp; Admin (Jam)
+                  </label>
+                  <input
+                    id="cfg-staff-hours"
+                    type="number"
+                    min={1}
+                    max={72}
+                    value={normalizeSessionPolicy(configDraft.sessionPolicy).staffMaxHours}
+                    onChange={(e) =>
+                      setConfigDraft((prev) => ({
+                        ...prev,
+                        sessionPolicy: {
+                          ...normalizeSessionPolicy(prev.sessionPolicy),
+                          staffMaxHours: Number(e.target.value),
+                        },
+                      }))
+                    }
+                    className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm font-mono tabular-nums focus:border-teal-700 focus:outline-none focus:ring-2 focus:ring-teal-700/20"
+                  />
+                  <p className="mt-1 text-[11px] text-slate-500">Rekomendasi: 12–24 jam (1–72)</p>
+                </div>
+
+                <div>
+                  <label htmlFor="cfg-staff-idle" className="block text-xs font-medium text-slate-700 mb-1">
+                    Idle Staff Otomatis (Menit)
+                  </label>
+                  <input
+                    id="cfg-staff-idle"
+                    type="number"
+                    min={0}
+                    max={480}
+                    value={normalizeSessionPolicy(configDraft.sessionPolicy).staffIdleMinutes}
+                    onChange={(e) =>
+                      setConfigDraft((prev) => ({
+                        ...prev,
+                        sessionPolicy: {
+                          ...normalizeSessionPolicy(prev.sessionPolicy),
+                          staffIdleMinutes: Number(e.target.value),
+                        },
+                      }))
+                    }
+                    className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm font-mono tabular-nums focus:border-teal-700 focus:outline-none focus:ring-2 focus:ring-teal-700/20"
+                  />
+                  <p className="mt-1 text-[11px] text-slate-500">Rekomendasi: 120–240 menit (0 = mati)</p>
+                </div>
+              </div>
+            )}
           </div>
 
           <div className="pt-2 flex justify-end">

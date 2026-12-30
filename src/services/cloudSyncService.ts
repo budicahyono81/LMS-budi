@@ -28,6 +28,7 @@ import type {
   UserAccount,
   UserRole,
 } from '../types/lms';
+import { normalizeSessionPolicy } from '../utils/lmsLogic';
 import { APP_VERSION, CURRENT_SCHEMA_VERSION, migrateLMSState } from '../utils/versioning';
 import { OperationType, db, handleFirestoreError } from './firebase';
 
@@ -208,6 +209,7 @@ export async function ensureCloudSessionProfile(
         meetingsEnabled: fallbackConfig.meetingsEnabled,
         minQuizScore: fallbackConfig.minQuizScore,
         strictSequentialLocking: fallbackConfig.strictSequentialLocking,
+        sessionPolicy: normalizeSessionPolicy(fallbackConfig.sessionPolicy),
         schemaVersion: CURRENT_SCHEMA_VERSION,
         appVersion: APP_VERSION,
         createdAt: serverTimestamp(),
@@ -376,6 +378,9 @@ export async function loadSchoolStateFromCloud(
       minQuizScore:
         typeof schoolData?.minQuizScore === 'number' ? schoolData.minQuizScore : 75,
       strictSequentialLocking: schoolData?.strictSequentialLocking !== false,
+      sessionPolicy: normalizeSessionPolicy(
+        schoolData?.sessionPolicy as LMSState['config']['sessionPolicy']
+      ),
     },
     users,
     classes: stripMeta<SchoolClass>(classesDocs),
@@ -454,6 +459,7 @@ export async function syncStateDiffToCloud(
           meetingsEnabled: nextState.config.meetingsEnabled,
           minQuizScore: nextState.config.minQuizScore,
           strictSequentialLocking: nextState.config.strictSequentialLocking,
+          sessionPolicy: normalizeSessionPolicy(nextState.config.sessionPolicy),
           schemaVersion: nextState.schemaVersion ?? CURRENT_SCHEMA_VERSION,
           appVersion: nextState.appVersion ?? APP_VERSION,
           updatedAt: serverTimestamp(),

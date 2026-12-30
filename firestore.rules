@@ -140,10 +140,28 @@ service cloud.firestore {
         && data.minQuizScore >= 0
         && data.minQuizScore <= 100
         && data.strictSequentialLocking is bool
+        && isValidSessionPolicy(data)
         && isOptionalNumber(data, 'schemaVersion')
         && isOptionalString(data, 'appVersion', 32)
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
+    }
+
+    function isValidSessionPolicy(data) {
+      return !('sessionPolicy' in data)
+        || (data.sessionPolicy is map
+          && data.sessionPolicy.keys().hasAll(['enabled', 'studentParentMaxDays', 'staffMaxHours', 'staffIdleMinutes'])
+          && data.sessionPolicy.keys().hasOnly(['enabled', 'studentParentMaxDays', 'staffMaxHours', 'staffIdleMinutes'])
+          && data.sessionPolicy.enabled is bool
+          && data.sessionPolicy.studentParentMaxDays is number
+          && data.sessionPolicy.studentParentMaxDays >= 1
+          && data.sessionPolicy.studentParentMaxDays <= 30
+          && data.sessionPolicy.staffMaxHours is number
+          && data.sessionPolicy.staffMaxHours >= 1
+          && data.sessionPolicy.staffMaxHours <= 72
+          && data.sessionPolicy.staffIdleMinutes is number
+          && data.sessionPolicy.staffIdleMinutes >= 0
+          && data.sessionPolicy.staffIdleMinutes <= 480);
     }
 
     function isValidLinkedStudentIds(data) {
@@ -383,7 +401,7 @@ service cloud.firestore {
         ])
         && incoming().keys().hasOnly([
           'ownerUid', 'schoolName', 'schoolLogoUrl', 'npsn', 'academicYear', 'activeSemester',
-          'meetingsEnabled', 'minQuizScore', 'strictSequentialLocking',
+          'meetingsEnabled', 'minQuizScore', 'strictSequentialLocking', 'sessionPolicy',
           'schemaVersion', 'appVersion', 'createdAt', 'updatedAt'
         ])
         && isValidSchool(incoming())
@@ -398,7 +416,7 @@ service cloud.firestore {
         && incoming().updatedAt == request.time
         && incoming().diff(existing()).affectedKeys().hasOnly([
           'schoolName', 'schoolLogoUrl', 'npsn', 'academicYear', 'activeSemester',
-          'meetingsEnabled', 'minQuizScore', 'strictSequentialLocking',
+          'meetingsEnabled', 'minQuizScore', 'strictSequentialLocking', 'sessionPolicy',
           'schemaVersion', 'appVersion', 'updatedAt'
         ]);
       allow delete: if isAdmin() && isValidId(schoolId);

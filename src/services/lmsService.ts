@@ -1,9 +1,10 @@
 import { INITIAL_LMS_STATE } from '../data/seedData';
-import type { LMSState, SystemSnapshotMeta } from '../types/lms';
+import type { LMSState, StoredSessionMeta, SystemSnapshotMeta } from '../types/lms';
 import {
   DEFAULT_USER_PASSWORD,
   deriveUsernameFromEmail,
   hashPasswordLocal,
+  normalizeSessionPolicy,
 } from '../utils/lmsLogic';
 import {
   APP_VERSION,
@@ -50,7 +51,7 @@ function computeByteSize(text: string): number {
 }
 
 /**
- * Lapisan layanan data LMS Sekolah Ringan.
+ * Lapisan layanan data LMS Pawitikra.
  * Saat ini menggunakan localStorage perangkat lokal dengan dukungan migrasi skema otomatis
  * dan titik pemulihan (snapshot) sebelum patch/restore.
  * Untuk penggunaan produksi multi-perangkat (700+ pengguna aktif bersamaan),
@@ -74,6 +75,7 @@ export const lmsService = {
         config: {
           ...parsed.config,
           schoolLogoUrl: parsed.config.schoolLogoUrl ?? '',
+          sessionPolicy: normalizeSessionPolicy(parsed.config.sessionPolicy),
         },
         users: parsed.users.map((u) => ({
           ...u,
@@ -181,23 +183,94 @@ export const lmsService = {
     writeSnapshotEntries(next);
   },
 
-  loadSessionUserId(): string | null {
+  loadSessionMeta(): StoredSessionMeta | null {
+    const parseRaw = (raw: string | null, defaultShared: boolean): StoredSessionMeta | null => {
+      if (!raw) return null;
+      try {
+        if (raw.startsWith('{')) {
+          const parsed = JSON.parse(raw) as Partial<StoredSessionMeta>;
+          if (typeof parsed.userId === 'string' && parsed.userId) {
+            const nowIso = new Date().toISOString();
+            return {
+              userId: parsed.userId,
+              loginAt: typeof parsed.loginAt === 'string' ? parsed.loginAt : nowIso,
+              lastActiveAt: typeof parsed.lastActiveAt === 'string' ? parsed.lastActiveAt : nowIso,
+              sharedDevice: Boolean(parsed.sharedDevice ?? defaultShared),
+              authMode: parsed.authMode === 'google' ? 'google' : 'local',
+            };
+          }
+          return null;
+        }
+        // Kompatibilitas sesi lama (string userId saja)
+        const nowIso = new Date().toISOString();
+        return {
+          userId: raw,
+          loginAt: nowIso,
+          lastActiveAt: nowIso,
+          sharedDevice: defaultShared,
+          authMode: 'local',
+        };
+      } catch {
+        return null;
+      }
+    };
+
     try {
-      return localStorage.getItem(SESSION_KEY);
+      const fromSession = parseRaw(sessionStorage.getItem(SESSION_KEY), true);
+      if (fromSession) return fromSession;
+      return parseRaw(localStorage.getItem(SESSION_KEY), false);
     } catch {
       return null;
     }
   },
 
-  saveSessionUserId(userId: string | null): void {
+  saveSessionMeta(meta: StoredSessionMeta | null): void {
     try {
-      if (userId) {
-        localStorage.setItem(SESSION_KEY, userId);
+      localStorage.removeItem(SESSION_KEY);
+      sessionStorage.removeItem(SESSION_KEY);
+      if (!meta) return;
+      const serialized = JSON.stringify(meta);
+      if (meta.sharedDevice) {
+        sessionStorage.setItem(SESSION_KEY, serialized);
       } else {
-        localStorage.removeItem(SESSION_KEY);
+        localStorage.setItem(SESSION_KEY, serialized);
       }
     } catch {
       // Abaikan kegagalan storage
     }
+  },
+
+  touchSessionLastActive(nowIso: string = new Date().toISOString()): void {
+    const current = this.loadSessionMeta();
+    if (!current) return;
+    this.saveSessionMeta({ ...current, lastActiveAt: nowIso });
+  },
+
+  clearSessionMeta(): void {
+    this.saveSessionMeta(null);
+  },
+
+  loadSessionUserId(): string | null {
+    return this.loadSessionMeta()?.userId ?? null;
+  },
+
+  saveSessionUserId(userId: string | null): void {
+    if (!userId) {
+      this.clearSessionMeta();
+      return;
+    }
+    const existing = this.loadSessionMeta();
+    const nowIso = new Date().toISOString();
+    if (existing && existing.userId === userId) {
+      this.saveSessionMeta({ ...existing, lastActiveAt: nowIso });
+      return;
+    }
+    this.saveSessionMeta({
+      userId,
+      loginAt: nowIso,
+      lastActiveAt: nowIso,
+      sharedDevice: false,
+      authMode: 'local',
+    });
   },
 };

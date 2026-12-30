@@ -27,7 +27,15 @@ import { PrincipalView } from './components/principal/PrincipalView';
 import { TeacherView } from './components/teacher/TeacherView';
 import { StudentView } from './components/student/StudentView';
 import { ParentView } from './components/parent/ParentView';
-import { onAuthStateChanged, signInWithPopup, signOut, type User } from 'firebase/auth';
+import {
+  browserLocalPersistence,
+  browserSessionPersistence,
+  onAuthStateChanged,
+  setPersistence,
+  signInWithPopup,
+  signOut,
+  type User,
+} from 'firebase/auth';
 import {
   createEmptyOwnerMap,
   ensureCloudSessionProfile,
@@ -38,13 +46,20 @@ import {
 } from './services/cloudSyncService';
 import { auth, googleProvider } from './services/firebase';
 import { lmsService } from './services/lmsService';
-import type { LMSState, ToastMessage, UserAccount, UserRole } from './types/lms';
+import type {
+  LMSState,
+  StoredSessionMeta,
+  ToastMessage,
+  UserAccount,
+  UserRole,
+} from './types/lms';
 import {
   ROLE_LABELS,
   authenticateUser,
   computeOverallSubjectPercent,
   computeSubjectMeetingProgress,
   createId,
+  evaluateSessionExpiry,
   getDiscussionThreads,
   getMeetingCompleteness,
   getMeetingMinQuizScore,
@@ -108,11 +123,16 @@ export default function App() {
     null
   );
   const [isCloudBusy, setIsCloudBusy] = useState(false);
+  const [sessionMeta, setSessionMeta] = useState<StoredSessionMeta | null>(() =>
+    lmsService.loadSessionMeta()
+  );
   const storageWarnedRef = useRef(false);
   const stateRef = useRef(state);
   const lastSyncedStateRef = useRef<LMSState | null>(null);
   const learningOwnerMapRef = useRef<LearningOwnerMap>(createEmptyOwnerMap());
   const cloudReadyRef = useRef(false);
+  const sharedDevicePrefRef = useRef(false);
+  const lastTouchMsRef = useRef(0);
 
   stateRef.current = state;
 
@@ -141,10 +161,6 @@ export default function App() {
     }
   }, [state, notify]);
 
-  useEffect(() => {
-    lmsService.saveSessionUserId(sessionUserId);
-  }, [sessionUserId]);
-
   // Dengarkan perubahan autentikasi Google (Firebase Auth)
   useEffect(() => {
     const unsubscribe = onAuthStateChanged(auth, (fbUser) => {
@@ -158,6 +174,21 @@ export default function App() {
       }
 
       setFirebaseUser(fbUser);
+      const existingMeta = lmsService.loadSessionMeta();
+      const nowIso = new Date().toISOString();
+      if (existingMeta && existingMeta.authMode === 'google' && existingMeta.userId === fbUser.uid) {
+        setSessionMeta(existingMeta);
+      } else {
+        const freshMeta: StoredSessionMeta = {
+          userId: fbUser.uid,
+          loginAt: nowIso,
+          lastActiveAt: nowIso,
+          sharedDevice: sharedDevicePrefRef.current,
+          authMode: 'google',
+        };
+        lmsService.saveSessionMeta(freshMeta);
+        setSessionMeta(freshMeta);
+      }
       void (async () => {
         try {
           const profile = await ensureCloudSessionProfile(fbUser, stateRef.current.config);
@@ -275,6 +306,83 @@ export default function App() {
     }
     return null;
   }, [state.users, sessionUserId, firebaseUser, cloudProfile]);
+
+  const forceExpireSession = useCallback(
+    (reasonMessage: string) => {
+      if (auth.currentUser) {
+        void signOut(auth);
+      }
+      cloudReadyRef.current = false;
+      lastSyncedStateRef.current = null;
+      learningOwnerMapRef.current = createEmptyOwnerMap();
+      lmsService.clearSessionMeta();
+      setSessionMeta(null);
+      setFirebaseUser(null);
+      setCloudProfile(null);
+      setSessionUserId(null);
+      setRecapClassScope('selected');
+      setSelectedStudentSubjectId(null);
+      setSelectedStudentMeetingId(null);
+      setSelectedParentChildId('');
+      setSelectedParentSubjectId('all');
+      notify(reasonMessage, 'info');
+    },
+    [notify]
+  );
+
+  // Periksa batas waktu sesi otomatis saat aplikasi dimuat, tiap 60 detik, dan saat tab dibuka kembali
+  useEffect(() => {
+    if (!currentUser || !sessionMeta) return;
+
+    const checkExpiry = () => {
+      const check = evaluateSessionExpiry(
+        sessionMeta,
+        currentUser.role,
+        state.config.sessionPolicy
+      );
+      if (check.expired && check.message) {
+        forceExpireSession(check.message);
+      }
+    };
+
+    checkExpiry();
+    const intervalId = window.setInterval(checkExpiry, 60_000);
+    const onVisibilityChange = () => {
+      if (document.visibilityState === 'visible') {
+        checkExpiry();
+      }
+    };
+    document.addEventListener('visibilitychange', onVisibilityChange);
+
+    return () => {
+      window.clearInterval(intervalId);
+      document.removeEventListener('visibilitychange', onVisibilityChange);
+    };
+  }, [currentUser, sessionMeta, state.config.sessionPolicy, forceExpireSession]);
+
+  // Catat aktivitas pengguna secara lokal (dibatasi maksimal 1x per 60 detik) untuk idle timeout staff
+  useEffect(() => {
+    if (!currentUser || !sessionMeta) return;
+
+    const markActive = () => {
+      const nowMs = Date.now();
+      if (nowMs - lastTouchMsRef.current < 60_000) return;
+      lastTouchMsRef.current = nowMs;
+      const nowIso = new Date(nowMs).toISOString();
+      lmsService.touchSessionLastActive(nowIso);
+      setSessionMeta((prev) => (prev ? { ...prev, lastActiveAt: nowIso } : prev));
+    };
+
+    const events: Array<keyof WindowEventMap> = ['pointerdown', 'keydown', 'touchstart', 'scroll'];
+    for (const evt of events) {
+      window.addEventListener(evt, markActive, { passive: true });
+    }
+    return () => {
+      for (const evt of events) {
+        window.removeEventListener(evt, markActive);
+      }
+    };
+  }, [currentUser, sessionMeta?.userId]);
 
   const teacherAssignments = useMemo(() => {
     if (!currentUser || currentUser.role !== 'guru') return [];
@@ -424,11 +532,26 @@ export default function App() {
   }, []);
 
   const handleLogin = useCallback(
-    (identifier: string, password: string): { ok: boolean; error?: string } => {
+    (
+      identifier: string,
+      password: string,
+      options?: { sharedDevice?: boolean }
+    ): { ok: boolean; error?: string } => {
       const result = authenticateUser(state.users, identifier, password);
       if (!result.ok) {
         return { ok: false, error: result.error };
       }
+      const nowIso = new Date().toISOString();
+      const freshMeta: StoredSessionMeta = {
+        userId: result.user.id,
+        loginAt: nowIso,
+        lastActiveAt: nowIso,
+        sharedDevice: Boolean(options?.sharedDevice),
+        authMode: 'local',
+      };
+      lmsService.saveSessionMeta(freshMeta);
+      lastTouchMsRef.current = Date.now();
+      setSessionMeta(freshMeta);
       setSessionUserId(result.user.id);
       setActiveNavId(ROLE_NAV_MAP[result.user.role][0].id);
       setRecapClassScope('selected');
@@ -442,38 +565,58 @@ export default function App() {
     [state.users, notify]
   );
 
-  const handleGoogleLogin = useCallback(async (): Promise<{ ok: boolean; error?: string }> => {
-    try {
-      const cred = await signInWithPopup(auth, googleProvider);
-      if (!cred.user.emailVerified) {
-        await signOut(auth);
+  const handleGoogleLogin = useCallback(
+    async (options?: { sharedDevice?: boolean }): Promise<{ ok: boolean; error?: string }> => {
+      try {
+        const isShared = Boolean(options?.sharedDevice);
+        sharedDevicePrefRef.current = isShared;
+        await setPersistence(
+          auth,
+          isShared ? browserSessionPersistence : browserLocalPersistence
+        );
+        const cred = await signInWithPopup(auth, googleProvider);
+        if (!cred.user.emailVerified) {
+          await signOut(auth);
+          return {
+            ok: false,
+            error: 'Email akun Google belum terverifikasi.',
+          };
+        }
+        const nowIso = new Date().toISOString();
+        const freshMeta: StoredSessionMeta = {
+          userId: cred.user.uid,
+          loginAt: nowIso,
+          lastActiveAt: nowIso,
+          sharedDevice: isShared,
+          authMode: 'google',
+        };
+        lmsService.saveSessionMeta(freshMeta);
+        lastTouchMsRef.current = Date.now();
+        setSessionMeta(freshMeta);
+        notify(`Berhasil masuk dengan akun Google (${cred.user.email}).`);
+        return { ok: true };
+      } catch (error: unknown) {
+        const code =
+          error && typeof error === 'object' && 'code' in error
+            ? String((error as { code?: unknown }).code)
+            : '';
+        if (code === 'auth/popup-closed-by-user' || code === 'auth/cancelled-popup-request') {
+          return { ok: false };
+        }
+        if (code === 'auth/popup-blocked') {
+          return {
+            ok: false,
+            error: 'Jendela login Google diblokir browser. Izinkan popup untuk situs ini lalu coba lagi.',
+          };
+        }
         return {
           ok: false,
-          error: 'Email akun Google belum terverifikasi.',
+          error: 'Gagal masuk dengan akun Google. Silakan coba kembali.',
         };
       }
-      notify(`Berhasil masuk dengan akun Google (${cred.user.email}).`);
-      return { ok: true };
-    } catch (error: unknown) {
-      const code =
-        error && typeof error === 'object' && 'code' in error
-          ? String((error as { code?: unknown }).code)
-          : '';
-      if (code === 'auth/popup-closed-by-user' || code === 'auth/cancelled-popup-request') {
-        return { ok: false };
-      }
-      if (code === 'auth/popup-blocked') {
-        return {
-          ok: false,
-          error: 'Jendela login Google diblokir browser. Izinkan popup untuk situs ini lalu coba lagi.',
-        };
-      }
-      return {
-        ok: false,
-        error: 'Gagal masuk dengan akun Google. Silakan coba kembali.',
-      };
-    }
-  }, [notify]);
+    },
+    [notify]
+  );
 
   const handlePushAllToCloud = useCallback(async () => {
     if (!firebaseUser || !cloudProfile) {
@@ -534,22 +677,8 @@ export default function App() {
   }, [firebaseUser, cloudProfile, notify]);
 
   const handleLogout = useCallback(() => {
-    if (firebaseUser) {
-      void signOut(auth);
-    }
-    cloudReadyRef.current = false;
-    lastSyncedStateRef.current = null;
-    learningOwnerMapRef.current = createEmptyOwnerMap();
-    setFirebaseUser(null);
-    setCloudProfile(null);
-    setSessionUserId(null);
-    setRecapClassScope('selected');
-    setSelectedStudentSubjectId(null);
-    setSelectedStudentMeetingId(null);
-    setSelectedParentChildId('');
-    setSelectedParentSubjectId('all');
-    notify('Anda telah keluar dari portal sekolah.', 'info');
-  }, [firebaseUser, notify]);
+    forceExpireSession('Anda telah keluar dari portal sekolah.');
+  }, [forceExpireSession]);
 
   if (!currentUser) {
     return (
