@@ -59,6 +59,10 @@ interface SuperAdminViewProps {
   onUpdateState: (updater: (prev: LMSState) => LMSState) => void;
   onNotify: (message: string, variant?: 'success' | 'error' | 'info') => void;
   cloudMode?: boolean;
+  cloudUserEmail?: string;
+  cloudUserRole?: UserRole;
+  cloudSchoolId?: string;
+  cloudError?: string | null;
   isCloudBusy?: boolean;
   onPushAllToCloud?: () => Promise<void>;
   onPullFromCloud?: () => Promise<void>;
@@ -79,6 +83,10 @@ export function SuperAdminView({
   onUpdateState,
   onNotify,
   cloudMode,
+  cloudUserEmail,
+  cloudUserRole,
+  cloudSchoolId,
+  cloudError,
   isCloudBusy,
   onPushAllToCloud,
   onPullFromCloud,
@@ -1998,6 +2006,10 @@ export function SuperAdminView({
         onUpdateState={onUpdateState}
         onNotify={onNotify}
         cloudMode={cloudMode}
+        cloudUserEmail={cloudUserEmail}
+        cloudUserRole={cloudUserRole}
+        cloudSchoolId={cloudSchoolId}
+        cloudError={cloudError}
         isCloudBusy={isCloudBusy}
         onPushAllToCloud={onPushAllToCloud}
         onPullFromCloud={onPullFromCloud}

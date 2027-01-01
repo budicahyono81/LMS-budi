@@ -40,6 +40,7 @@ import {
   createEmptyOwnerMap,
   ensureCloudSessionProfile,
   loadSchoolStateFromCloud,
+  parseCloudErrorMessage,
   syncStateDiffToCloud,
   uploadFullStateToCloud,
   type LearningOwnerMap,
@@ -123,6 +124,7 @@ export default function App() {
     null
   );
   const [isCloudBusy, setIsCloudBusy] = useState(false);
+  const [cloudError, setCloudError] = useState<string | null>(null);
   const [sessionMeta, setSessionMeta] = useState<StoredSessionMeta | null>(() =>
     lmsService.loadSessionMeta()
   );
@@ -194,6 +196,7 @@ export default function App() {
           const profile = await ensureCloudSessionProfile(fbUser, stateRef.current.config);
           if (!profile) return;
           setCloudProfile({ role: profile.role, schoolId: profile.schoolId });
+          setCloudError(null);
 
           const loaded = await loadSchoolStateFromCloud(profile.schoolId, fbUser);
           if (!loaded.isEmpty && loaded.state) {
@@ -208,6 +211,7 @@ export default function App() {
               setSessionUserId(matchedUser.id);
               setActiveNavId(ROLE_NAV_MAP[matchedUser.role][0].id);
             } else {
+              setSessionUserId(null);
               setActiveNavId(ROLE_NAV_MAP[profile.role][0].id);
             }
           } else {
@@ -219,19 +223,14 @@ export default function App() {
               setSessionUserId(localMatch.id);
               setActiveNavId(ROLE_NAV_MAP[localMatch.role][0].id);
             } else {
+              setSessionUserId(null);
               setActiveNavId(ROLE_NAV_MAP[profile.role][0].id);
             }
           }
         } catch (error) {
-          const raw = error instanceof Error ? error.message : String(error);
-          if (raw.includes('Quota exceeded')) {
-            notify(
-              'Kuota harian basis data cloud tercapai. Kuota akan direset besok.',
-              'error'
-            );
-          } else {
-            notify('Gagal memuat data cloud. Aplikasi tetap berjalan dengan data lokal.', 'info');
-          }
+          const parsed = parseCloudErrorMessage(error, 'memuat data cloud');
+          setCloudError(parsed.userMessage);
+          notify(parsed.userMessage, parsed.code === 'resource-exhausted' ? 'error' : 'info');
         }
       })();
     });
@@ -266,19 +265,11 @@ export default function App() {
           if (lastSyncedStateRef.current === prevSnapshot) {
             lastSyncedStateRef.current = nextSnapshot;
           }
+          setCloudError(null);
         } catch (error) {
-          const raw = error instanceof Error ? error.message : String(error);
-          if (raw.includes('Quota exceeded')) {
-            notify(
-              'Kuota tulis harian basis data cloud tercapai. Perubahan tersimpan di perangkat lokal.',
-              'error'
-            );
-          } else {
-            notify(
-              'Sinkronisasi cloud gagal. Periksa koneksi atau hak akses akun Anda.',
-              'error'
-            );
-          }
+          const parsed = parseCloudErrorMessage(error, 'menyinkronkan perubahan ke cloud');
+          setCloudError(parsed.userMessage);
+          notify(parsed.userMessage, 'error');
         }
       })();
     }, 1200);
@@ -609,9 +600,16 @@ export default function App() {
             error: 'Jendela login Google diblokir browser. Izinkan popup untuk situs ini lalu coba lagi.',
           };
         }
+        if (code === 'auth/unauthorized-domain') {
+          return {
+            ok: false,
+            error:
+              'Domain situs ini belum didaftarkan di Firebase Console → Authentication → Settings → Authorized domains.',
+          };
+        }
         return {
           ok: false,
-          error: 'Gagal masuk dengan akun Google. Silakan coba kembali.',
+          error: `Gagal masuk dengan akun Google${code ? ` (${code})` : ''}. Silakan coba kembali.`,
         };
       }
     },
@@ -624,24 +622,27 @@ export default function App() {
       return;
     }
     setIsCloudBusy(true);
+    setCloudError(null);
     try {
-      await ensureCloudSessionProfile(firebaseUser, state.config);
+      const refreshedProfile = await ensureCloudSessionProfile(firebaseUser, state.config);
+      const targetSchoolId = refreshedProfile?.schoolId ?? cloudProfile.schoolId;
+      if (refreshedProfile) {
+        setCloudProfile({ role: refreshedProfile.role, schoolId: targetSchoolId });
+      }
       const count = await uploadFullStateToCloud(
-        cloudProfile.schoolId,
+        targetSchoolId,
         state,
         firebaseUser.uid,
         learningOwnerMapRef.current
       );
       lastSyncedStateRef.current = state;
       cloudReadyRef.current = true;
-      notify(`Berhasil mengunggah ${count} perubahan data ke basis data cloud.`);
+      setCloudError(null);
+      notify(`Berhasil mengunggah ${count} data ke basis data cloud (${targetSchoolId}).`);
     } catch (error) {
-      const raw = error instanceof Error ? error.message : String(error);
-      if (raw.includes('Quota exceeded')) {
-        notify('Kuota tulis harian basis data cloud tercapai. Coba kembali besok.', 'error');
-      } else {
-        notify('Gagal mengunggah data ke cloud. Pastikan akun memiliki hak Super Admin.', 'error');
-      }
+      const parsed = parseCloudErrorMessage(error, 'mengunggah data ke cloud');
+      setCloudError(parsed.userMessage);
+      notify(parsed.userMessage, 'error');
     } finally {
       setIsCloudBusy(false);
     }
@@ -653,6 +654,7 @@ export default function App() {
       return;
     }
     setIsCloudBusy(true);
+    setCloudError(null);
     try {
       const loaded = await loadSchoolStateFromCloud(cloudProfile.schoolId, firebaseUser);
       if (!loaded.isEmpty && loaded.state) {
@@ -660,17 +662,15 @@ export default function App() {
         lastSyncedStateRef.current = loaded.state;
         cloudReadyRef.current = true;
         setState(loaded.state);
+        setCloudError(null);
         notify('Data terbaru berhasil dimuat dari basis data cloud.');
       } else {
         notify('Basis data cloud sekolah masih kosong. Gunakan "Unggah Data ke Cloud".', 'info');
       }
     } catch (error) {
-      const raw = error instanceof Error ? error.message : String(error);
-      if (raw.includes('Quota exceeded')) {
-        notify('Kuota baca harian basis data cloud tercapai. Coba kembali besok.', 'error');
-      } else {
-        notify('Gagal memuat ulang data dari cloud.', 'error');
-      }
+      const parsed = parseCloudErrorMessage(error, 'memuat ulang data dari cloud');
+      setCloudError(parsed.userMessage);
+      notify(parsed.userMessage, 'error');
     } finally {
       setIsCloudBusy(false);
     }
@@ -1157,6 +1157,10 @@ export default function App() {
             onUpdateState={setState}
             onNotify={notify}
             cloudMode={Boolean(firebaseUser && cloudProfile)}
+            cloudUserEmail={firebaseUser?.email ?? ''}
+            cloudUserRole={cloudProfile?.role}
+            cloudSchoolId={cloudProfile?.schoolId}
+            cloudError={cloudError}
             isCloudBusy={isCloudBusy}
             onPushAllToCloud={handlePushAllToCloud}
             onPullFromCloud={handlePullFromCloud}

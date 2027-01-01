@@ -30,46 +30,28 @@ import type {
 } from '../types/lms';
 import { normalizeSessionPolicy } from '../utils/lmsLogic';
 import { APP_VERSION, CURRENT_SCHEMA_VERSION, migrateLMSState } from '../utils/versioning';
+import {
+  BOOTSTRAPPED_ADMIN_EMAIL,
+  parseCloudErrorMessage,
+  sanitizeMemberDoc,
+  stripUndefined,
+  validateStateForCloud,
+  type CloudValidationIssue,
+  type ParsedCloudError,
+} from './cloudValidation';
 import { OperationType, db, handleFirestoreError } from './firebase';
 
+export {
+  BOOTSTRAPPED_ADMIN_EMAIL,
+  parseCloudErrorMessage,
+  validateStateForCloud,
+  type CloudValidationIssue,
+  type ParsedCloudError,
+};
+
 export const DEFAULT_SCHOOL_ID = 'smp-nusantara-1';
-export const BOOTSTRAPPED_ADMIN_EMAIL = 'budicahyono81@guru.smp.belajar.id';
 const COLLECTION_QUERY_LIMIT = 500;
-const MAX_BATCH_OPS = 350;
-
-/**
- * Menghapus properti bernilai undefined secara rekursif karena Firestore menolak undefined.
- */
-function stripUndefined<T>(value: T): T {
-  if (Array.isArray(value)) {
-    return value.map((item) => stripUndefined(item)) as T;
-  }
-  if (value && typeof value === 'object') {
-    const out: Record<string, unknown> = {};
-    for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
-      if (v !== undefined) {
-        out[k] = stripUndefined(v);
-      }
-    }
-    return out as T;
-  }
-  return value;
-}
-
-function sanitizeMemberDoc(user: UserAccount): Record<string, unknown> {
-  return stripUndefined({
-    id: user.id,
-    ...(user.id.startsWith('usr-') ? {} : { uid: user.id }),
-    name: user.name,
-    email: user.email,
-    username: user.username,
-    role: user.role,
-    identifier: user.identifier,
-    classId: user.classId,
-    linkedStudentIds: (user.linkedStudentIds ?? []).slice(0, 10),
-    active: user.active !== false,
-  });
-}
+const MAX_BATCH_OPS = 15;
 
 function toMemberAccount(data: DocumentData): UserAccount {
   return {
@@ -104,22 +86,37 @@ interface PendingOp {
 
 async function commitBatchedOps(ops: PendingOp[]): Promise<void> {
   if (ops.length === 0) return;
-  for (let i = 0; i < ops.length; i += MAX_BATCH_OPS) {
-    const chunk = ops.slice(i, i + MAX_BATCH_OPS);
-    const batch = writeBatch(db);
-    for (const op of chunk) {
-      const ref = doc(db, op.path, op.id);
-      if (op.type === 'delete') {
-        batch.delete(ref);
-      } else {
-        batch.set(ref, { ...stripUndefined(op.data ?? {}), updatedAt: serverTimestamp() });
+
+  // Kelompokkan per koleksi agar batas evaluasi rules batch tetap aman dan error menunjuk koleksi spesifik.
+  const groups = new Map<string, PendingOp[]>();
+  for (const op of ops) {
+    const bucket = groups.get(op.path) ?? [];
+    bucket.push(op);
+    groups.set(op.path, bucket);
+  }
+
+  for (const [colPath, colOps] of groups) {
+    for (let i = 0; i < colOps.length; i += MAX_BATCH_OPS) {
+      const chunk = colOps.slice(i, i + MAX_BATCH_OPS);
+      const batch = writeBatch(db);
+      for (const op of chunk) {
+        const ref = doc(db, op.path, op.id);
+        if (op.type === 'delete') {
+          batch.delete(ref);
+        } else {
+          batch.set(ref, { ...stripUndefined(op.data ?? {}), updatedAt: serverTimestamp() });
+        }
       }
-    }
-    try {
-      await batch.commit();
-    } catch (error) {
-      const firstPath = chunk[0]?.path ?? 'schools';
-      handleFirestoreError(error, OperationType.WRITE, firstPath);
+      try {
+        await batch.commit();
+      } catch (error) {
+        const sampleIds = chunk
+          .slice(0, 3)
+          .map((c) => c.id)
+          .join(', ');
+        const detailedPath = sampleIds ? `${colPath} [${sampleIds}]` : colPath;
+        handleFirestoreError(error, OperationType.WRITE, detailedPath);
+      }
     }
   }
 }
@@ -174,7 +171,7 @@ export async function ensureCloudSessionProfile(
         await setDoc(doc(db, 'admins', uid), {
           uid,
           email: emailLower,
-          displayName: firebaseUser.displayName || 'Administrator Sekolah',
+          displayName: (firebaseUser.displayName || 'Administrator Sekolah').trim().slice(0, 120),
           createdAt: serverTimestamp(),
         });
       }
@@ -201,14 +198,14 @@ export async function ensureCloudSessionProfile(
     try {
       await setDoc(doc(db, 'schools', schoolId), {
         ownerUid: uid,
-        schoolName: fallbackConfig.schoolName,
-        schoolLogoUrl: fallbackConfig.schoolLogoUrl ?? '',
-        npsn: fallbackConfig.npsn,
-        academicYear: fallbackConfig.academicYear,
-        activeSemester: fallbackConfig.activeSemester,
-        meetingsEnabled: fallbackConfig.meetingsEnabled,
-        minQuizScore: fallbackConfig.minQuizScore,
-        strictSequentialLocking: fallbackConfig.strictSequentialLocking,
+        schoolName: (fallbackConfig.schoolName || 'LMS Pawitikra').trim().slice(0, 160),
+        schoolLogoUrl: (fallbackConfig.schoolLogoUrl ?? '').trim().slice(0, 600),
+        npsn: (fallbackConfig.npsn ?? '').trim().slice(0, 40),
+        academicYear: (fallbackConfig.academicYear || '2026/2027').trim().slice(0, 30),
+        activeSemester: fallbackConfig.activeSemester === 'Genap' ? 'Genap' : 'Ganjil',
+        meetingsEnabled: fallbackConfig.meetingsEnabled !== false,
+        minQuizScore: Math.max(0, Math.min(100, Number(fallbackConfig.minQuizScore) || 0)),
+        strictSequentialLocking: fallbackConfig.strictSequentialLocking !== false,
         sessionPolicy: normalizeSessionPolicy(fallbackConfig.sessionPolicy),
         schemaVersion: CURRENT_SCHEMA_VERSION,
         appVersion: APP_VERSION,
@@ -232,6 +229,9 @@ export async function ensureCloudSessionProfile(
       if (typeof data.role === 'string') {
         resolvedRole = data.role as UserRole;
       }
+      if (isBootstrapAdmin && resolvedRole !== 'super_admin') {
+        resolvedRole = 'super_admin';
+      }
       return {
         role: resolvedRole,
         schoolId: typeof data.schoolId === 'string' ? data.schoolId : schoolId,
@@ -244,7 +244,9 @@ export async function ensureCloudSessionProfile(
       await setDoc(doc(db, 'userDirectory', uid), {
         uid,
         email: emailLower,
-        displayName: firebaseUser.displayName || emailLower.split('@')[0],
+        displayName: (firebaseUser.displayName || emailLower.split('@')[0] || 'Pengguna')
+          .trim()
+          .slice(0, 120),
         schoolId,
         role: resolvedRole,
         createdAt: serverTimestamp(),
@@ -589,6 +591,96 @@ export async function uploadFullStateToCloud(
   actorUid: string,
   ownerMap?: LearningOwnerMap
 ): Promise<number> {
+  const issues = validateStateForCloud(state);
+  if (issues.length > 0) {
+    const first = issues[0];
+    throw new Error(
+      `Validasi data gagal pada ${first.collection}/${first.docId} (${first.field}): ${first.message}`
+    );
+  }
+
+  // Pertahankan ownerUid dan createdAt dari dokumen yang sudah ada di cloud agar re-upload idempoten.
+  const mergedOwnerMap: LearningOwnerMap = {
+    attendanceRecords: { ...(ownerMap?.attendanceRecords ?? {}) },
+    materialCompletions: { ...(ownerMap?.materialCompletions ?? {}) },
+    assignmentSubmissions: { ...(ownerMap?.assignmentSubmissions ?? {}) },
+    quizAttempts: { ...(ownerMap?.quizAttempts ?? {}) },
+    discussionParticipations: { ...(ownerMap?.discussionParticipations ?? {}) },
+  };
+  const existingCreatedAt = {
+    announcements: new Map<string, string>(),
+    calendarEvents: new Map<string, string>(),
+    discussionThreads: new Map<string, string>(),
+  };
+
+  try {
+    const readMeta = async (subName: string): Promise<DocumentData[]> => {
+      const snap = await getDocs(
+        query(collection(db, `schools/${schoolId}/${subName}`), limit(COLLECTION_QUERY_LIMIT))
+      );
+      return snap.docs.map((d) => ({ ...d.data(), id: d.data().id ?? d.id }));
+    };
+
+    const [att, mat, sub, qz, dpart, anns, cals, thrs] = await Promise.all([
+      readMeta('attendanceRecords'),
+      readMeta('materialCompletions'),
+      readMeta('assignmentSubmissions'),
+      readMeta('quizAttempts'),
+      readMeta('discussionParticipations'),
+      readMeta('announcements'),
+      readMeta('calendarEvents'),
+      readMeta('discussionThreads'),
+    ]);
+
+    const applyOwners = (docs: DocumentData[], bucket: keyof LearningOwnerMap) => {
+      for (const d of docs) {
+        if (typeof d.id === 'string' && typeof d.ownerUid === 'string') {
+          mergedOwnerMap[bucket][d.id] = d.ownerUid;
+        }
+      }
+    };
+    applyOwners(att, 'attendanceRecords');
+    applyOwners(mat, 'materialCompletions');
+    applyOwners(sub, 'assignmentSubmissions');
+    applyOwners(qz, 'quizAttempts');
+    applyOwners(dpart, 'discussionParticipations');
+
+    for (const d of anns) {
+      if (typeof d.id === 'string' && typeof d.createdAt === 'string') {
+        existingCreatedAt.announcements.set(d.id, d.createdAt);
+      }
+    }
+    for (const d of cals) {
+      if (typeof d.id === 'string' && typeof d.createdAt === 'string') {
+        existingCreatedAt.calendarEvents.set(d.id, d.createdAt);
+      }
+    }
+    for (const d of thrs) {
+      if (typeof d.id === 'string' && typeof d.createdAt === 'string') {
+        existingCreatedAt.discussionThreads.set(d.id, d.createdAt);
+      }
+    }
+  } catch (error) {
+    // Jika belum punya izin baca koleksi atau dokumen sekolah belum ada, lanjutkan agar error tulis yang presisi tampil.
+    console.warn('Melewati pembacaan metadata existing sebelum unggah penuh:', error);
+  }
+
+  const normalizedState: LMSState = {
+    ...state,
+    announcements: (state.announcements ?? []).map((a) => ({
+      ...a,
+      createdAt: existingCreatedAt.announcements.get(a.id) ?? a.createdAt,
+    })),
+    calendarEvents: (state.calendarEvents ?? []).map((ev) => ({
+      ...ev,
+      createdAt: existingCreatedAt.calendarEvents.get(ev.id) ?? ev.createdAt,
+    })),
+    discussionThreads: (state.discussionThreads ?? []).map((t) => ({
+      ...t,
+      createdAt: existingCreatedAt.discussionThreads.get(t.id) ?? t.createdAt,
+    })),
+  };
+
   const emptyBaseline: LMSState = {
     schemaVersion: 0,
     appVersion: '',
@@ -618,5 +710,5 @@ export async function uploadFullStateToCloud(
     calendarEvents: [],
   };
 
-  return syncStateDiffToCloud(schoolId, emptyBaseline, state, actorUid, ownerMap);
+  return syncStateDiffToCloud(schoolId, emptyBaseline, normalizedState, actorUid, mergedOwnerMap);
 }

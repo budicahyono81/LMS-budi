@@ -16,7 +16,7 @@ import {
   X,
 } from 'lucide-react';
 import { lmsService } from '../../services/lmsService';
-import type { LMSState, SystemPatchPackage, SystemSnapshotMeta } from '../../types/lms';
+import type { LMSState, SystemPatchPackage, SystemSnapshotMeta, UserRole } from '../../types/lms';
 import { formatDateTimeId } from '../../utils/lmsLogic';
 import {
   APP_VERSION,
@@ -36,6 +36,10 @@ interface SystemVersionPanelProps {
   onUpdateState: (updater: (prev: LMSState) => LMSState) => void;
   onNotify: (message: string, variant?: 'success' | 'error' | 'info') => void;
   cloudMode?: boolean;
+  cloudUserEmail?: string;
+  cloudUserRole?: UserRole;
+  cloudSchoolId?: string;
+  cloudError?: string | null;
   isCloudBusy?: boolean;
   onPushAllToCloud?: () => Promise<void>;
   onPullFromCloud?: () => Promise<void>;
@@ -58,6 +62,10 @@ export function SystemVersionPanel({
   onUpdateState,
   onNotify,
   cloudMode = false,
+  cloudUserEmail = '',
+  cloudUserRole,
+  cloudSchoolId = '',
+  cloudError = null,
   isCloudBusy = false,
   onPushAllToCloud,
   onPullFromCloud,
@@ -288,35 +296,65 @@ export function SystemVersionPanel({
 
       {/* Sinkronisasi Cloud Sekolah (muncul saat login dengan Google) */}
       {cloudMode && onPushAllToCloud && onPullFromCloud && (
-        <section className="rounded-xl border border-blue-200 bg-blue-50/50 p-5 flex flex-col lg:flex-row lg:items-center justify-between gap-4">
-          <div className="space-y-1">
-            <h2 className="text-sm font-semibold text-slate-900">
-              Sinkronisasi Basis Data Cloud Sekolah
-            </h2>
-            <p className="text-xs text-slate-600 leading-relaxed max-w-2xl">
-              Perubahan data disinkronkan otomatis ke cloud. Gunakan tombol berikut jika Anda baru pertama kali mengunggah data sekolah atau ingin memuat ulang data terbaru dari perangkat lain.
+        <section className="rounded-xl border border-blue-200 bg-blue-50/50 p-5 space-y-3">
+          <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+            <div className="space-y-1">
+              <h2 className="text-sm font-semibold text-slate-900">
+                Sinkronisasi Basis Data Cloud Sekolah
+              </h2>
+              <p className="text-xs text-slate-600 leading-relaxed max-w-2xl">
+                Perubahan data disinkronkan otomatis ke cloud. Gunakan tombol berikut jika Anda baru pertama kali mengunggah data sekolah atau ingin memuat ulang data terbaru dari perangkat lain.
+              </p>
+              {cloudUserEmail && (
+                <p className="text-xs text-slate-700">
+                  Akun Google aktif: <span className="font-mono font-medium">{cloudUserEmail}</span>
+                  {cloudSchoolId ? ` · ID sekolah: ${cloudSchoolId}` : ''}
+                </p>
+              )}
+            </div>
+            <div className="flex flex-wrap items-center gap-2 shrink-0">
+              <button
+                type="button"
+                disabled={isCloudBusy}
+                onClick={() => void onPullFromCloud()}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3.5 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-50 cursor-pointer whitespace-nowrap"
+              >
+                <CloudDownload className="h-3.5 w-3.5" aria-hidden="true" />
+                <span>Muat Ulang dari Cloud</span>
+              </button>
+              <button
+                type="button"
+                disabled={isCloudBusy}
+                onClick={() => void onPushAllToCloud()}
+                className="inline-flex items-center gap-1.5 rounded-lg bg-[#1D4ED8] px-3.5 py-2 text-xs font-medium text-white hover:bg-[#1E40AF] disabled:opacity-50 cursor-pointer whitespace-nowrap"
+              >
+                <CloudUpload className="h-3.5 w-3.5" aria-hidden="true" />
+                <span>{isCloudBusy ? 'Menyinkronkan...' : 'Unggah Data ke Cloud'}</span>
+              </button>
+            </div>
+          </div>
+
+          {cloudUserRole && cloudUserRole !== 'super_admin' && (
+            <p
+              role="alert"
+              className="flex items-start gap-2 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-900"
+            >
+              <AlertTriangle className="h-4 w-4 shrink-0 mt-0.5" aria-hidden="true" />
+              <span>
+                Akun Google ini belum terdaftar sebagai Super Admin cloud. Masuk dengan akun admin utama atau daftarkan UID akun ini pada koleksi <code className="font-mono">/admins</code> di Firestore.
+              </span>
             </p>
-          </div>
-          <div className="flex flex-wrap items-center gap-2 shrink-0">
-            <button
-              type="button"
-              disabled={isCloudBusy}
-              onClick={() => void onPullFromCloud()}
-              className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3.5 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-50 cursor-pointer whitespace-nowrap"
+          )}
+
+          {cloudError && (
+            <p
+              role="alert"
+              className="flex items-start gap-2 rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-800 break-words"
             >
-              <CloudDownload className="h-3.5 w-3.5" aria-hidden="true" />
-              <span>Muat Ulang dari Cloud</span>
-            </button>
-            <button
-              type="button"
-              disabled={isCloudBusy}
-              onClick={() => void onPushAllToCloud()}
-              className="inline-flex items-center gap-1.5 rounded-lg bg-[#1D4ED8] px-3.5 py-2 text-xs font-medium text-white hover:bg-[#1E40AF] disabled:opacity-50 cursor-pointer whitespace-nowrap"
-            >
-              <CloudUpload className="h-3.5 w-3.5" aria-hidden="true" />
-              <span>{isCloudBusy ? 'Menyinkronkan...' : 'Unggah Data ke Cloud'}</span>
-            </button>
-          </div>
+              <AlertTriangle className="h-4 w-4 shrink-0 mt-0.5" aria-hidden="true" />
+              <span>{cloudError}</span>
+            </p>
+          )}
         </section>
       )}
 
