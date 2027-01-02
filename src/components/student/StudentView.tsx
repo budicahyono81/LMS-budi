@@ -3,10 +3,12 @@ import {
   AlertTriangle,
   ArrowLeft,
   BookOpen,
+  CalendarDays,
   CheckCircle2,
   Clock,
   ExternalLink,
   Lock,
+  Megaphone,
   Unlock,
   Video,
 } from 'lucide-react';
@@ -49,6 +51,7 @@ interface StudentViewProps {
   onSelectMeetingId: (id: string | null) => void;
   onUpdateState: (updater: (prev: LMSState) => LMSState) => void;
   onNotify: (message: string, variant?: 'success' | 'error' | 'info') => void;
+  onNavigateTab?: (tabId: string) => void;
 }
 
 export function StudentView({
@@ -60,6 +63,7 @@ export function StudentView({
   onSelectMeetingId,
   onUpdateState,
   onNotify,
+  onNavigateTab,
 }: StudentViewProps) {
   const classId = currentUser.classId ?? '';
   const studentClass = state.classes.find((c) => c.id === classId);
@@ -590,7 +594,44 @@ export function StudentView({
           <h2 className="font-display text-lg font-semibold text-slate-900 mb-4">
             Mata Pelajaran Saya
           </h2>
-          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-5">
+          {enrolledSubjects.length === 0 ? (
+            <div className="bg-white border border-slate-200 rounded-2xl p-8 text-center space-y-4">
+              <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-xl bg-blue-50 text-blue-700">
+                <BookOpen className="h-6 w-6" aria-hidden="true" />
+              </div>
+              <div className="space-y-1 max-w-md mx-auto">
+                <h3 className="text-base font-semibold text-slate-900">
+                  Belum ada mata pelajaran aktif
+                </h3>
+                <p className="text-sm text-slate-600 leading-relaxed">
+                  {studentClass
+                    ? `Pertemuan untuk Kelas ${studentClass.name} akan tampil otomatis di sini setelah guru mata pelajaran mempublikasikannya.`
+                    : 'Akun Anda belum ditetapkan ke kelas tertentu. Hubungi Super Admin sekolah untuk menetapkan kelas Anda.'}
+                </p>
+              </div>
+              {onNavigateTab && (
+                <div className="flex flex-wrap items-center justify-center gap-2 pt-1">
+                  <button
+                    type="button"
+                    onClick={() => onNavigateTab('calendar')}
+                    className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3.5 py-2 text-xs font-medium text-slate-800 hover:bg-slate-50 cursor-pointer"
+                  >
+                    <CalendarDays className="h-4 w-4 text-blue-700" aria-hidden="true" />
+                    <span>Kalender Pendidikan</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => onNavigateTab('announcements')}
+                    className="inline-flex items-center gap-1.5 rounded-lg bg-[#1D4ED8] px-3.5 py-2 text-xs font-medium text-white hover:bg-[#1E40AF] cursor-pointer"
+                  >
+                    <Megaphone className="h-4 w-4" aria-hidden="true" />
+                    <span>Pengumuman Sekolah</span>
+                  </button>
+                </div>
+              )}
+            </div>
+          ) : (
+            <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-5">
             {enrolledSubjects.map((item) => {
               const visual = getSubjectVisual(item.subject);
               const showImage = visual.imageUrl && !subjectImgErrors[item.subject.id];
@@ -671,7 +712,8 @@ export function StudentView({
                 </button>
               );
             })}
-          </div>
+            </div>
+          )}
         </div>
       </div>
     );

@@ -28,16 +28,23 @@ export interface ParsedCloudError {
   raw: string;
 }
 
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  if (!value || typeof value !== 'object') return false;
+  const proto = Object.getPrototypeOf(value);
+  return proto === Object.prototype || proto === null;
+}
+
 /**
  * Menghapus properti bernilai undefined secara rekursif karena Firestore menolak undefined.
+ * Nilai non-plain object seperti FieldValue (serverTimestamp) tetap dipertahankan utuh.
  */
 export function stripUndefined<T>(value: T): T {
   if (Array.isArray(value)) {
     return value.map((item) => stripUndefined(item)) as T;
   }
-  if (value && typeof value === 'object') {
+  if (isPlainObject(value)) {
     const out: Record<string, unknown> = {};
-    for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
+    for (const [k, v] of Object.entries(value)) {
       if (v !== undefined) {
         out[k] = stripUndefined(v);
       }
@@ -60,6 +67,39 @@ export function sanitizeMemberDoc(user: UserAccount): Record<string, unknown> {
     linkedStudentIds: (user.linkedStudentIds ?? []).slice(0, 10),
     active: user.active !== false,
   });
+}
+
+/**
+ * Menghasilkan kunci dokumen Firestore deterministik yang selalu memenuhi ^[a-zA-Z0-9_-]{1,128}$
+ * untuk memetakan email terverifikasi ke peran dan relasi akun di /memberRoles/{emailKey}.
+ */
+export function encodeEmailKey(email: string): string {
+  const normalized = email.trim().toLowerCase();
+  const bytes = new TextEncoder().encode(normalized);
+  let hex = '';
+  for (const b of bytes) {
+    hex += b.toString(16).padStart(2, '0');
+  }
+  if (hex.length <= 120) {
+    return `em_${hex}`;
+  }
+  let h1 = 0x811c9dc5;
+  let h2 = 0x01000193;
+  for (const b of bytes) {
+    h1 ^= b;
+    h1 = Math.imul(h1, 0x01000193) >>> 0;
+    h2 = (Math.imul(h2, 31) + b) >>> 0;
+  }
+  return `emh_${h1.toString(16).padStart(8, '0')}_${h2.toString(16).padStart(8, '0')}_${hex.slice(0, 64)}`;
+}
+
+export function buildMemberRoleIndexDoc(user: UserAccount): Record<string, unknown> {
+  return {
+    email: user.email.trim().toLowerCase().slice(0, 180),
+    memberId: user.id,
+    role: user.role,
+    linkedStudentIds: user.role === 'orang_tua' ? (user.linkedStudentIds ?? []).slice(0, 10) : [],
+  };
 }
 
 function isValidId(value: unknown): value is string {

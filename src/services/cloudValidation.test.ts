@@ -4,8 +4,11 @@ import { INITIAL_LMS_STATE } from '../data/seedData';
 import type { LMSState, UserAccount } from '../types/lms';
 import {
   BOOTSTRAPPED_ADMIN_EMAIL,
+  buildMemberRoleIndexDoc,
+  encodeEmailKey,
   parseCloudErrorMessage,
   sanitizeMemberDoc,
+  stripUndefined,
   validateStateForCloud,
 } from './cloudValidation';
 
@@ -84,3 +87,70 @@ test('parseCloudErrorMessage menampilkan kode, koleksi, dan saran akun admin yan
   assert.equal(offlineErr.code, 'unavailable');
   assert.ok(offlineErr.userMessage.includes('Tidak dapat terhubung'));
 });
+
+test('encodeEmailKey bersifat deterministik, unik, dan selalu sesuai format ID Firestore', () => {
+  const k1 = encodeEmailKey('  Budi.Guru@SMP.Sch.ID ');
+  const k2 = encodeEmailKey('budi.guru@smp.sch.id');
+  const k3 = encodeEmailKey('budi.guru2@smp.sch.id');
+  const kLong = encodeEmailKey(`${'nama.sangat.panjang.'.repeat(6)}@sekolah.sch.id`);
+
+  assert.equal(k1, k2);
+  assert.notEqual(k1, k3);
+  assert.match(k1, /^[a-zA-Z0-9_-]{1,128}$/);
+  assert.match(k3, /^[a-zA-Z0-9_-]{1,128}$/);
+  assert.match(kLong, /^[a-zA-Z0-9_-]{1,128}$/);
+});
+
+test('buildMemberRoleIndexDoc menormalkan email dan membatasi relasi anak hanya untuk orang_tua', () => {
+  const parent: UserAccount = {
+    id: 'usr-ortu-1',
+    name: 'Wali Satu',
+    email: '  WALI1@Sekolah.ID ',
+    role: 'orang_tua',
+    identifier: 'W-1',
+    linkedStudentIds: Array.from({ length: 14 }, (_, i) => `stu-${i}`),
+    active: true,
+  };
+  const parentDoc = buildMemberRoleIndexDoc(parent);
+  assert.equal(parentDoc.email, 'wali1@sekolah.id');
+  assert.equal(parentDoc.memberId, 'usr-ortu-1');
+  assert.equal(parentDoc.role, 'orang_tua');
+  assert.equal((parentDoc.linkedStudentIds as string[]).length, 10);
+
+  const teacher: UserAccount = {
+    id: 'usr-guru-1',
+    name: 'Guru Satu',
+    email: 'GURU1@Sekolah.ID',
+    role: 'guru',
+    identifier: '198501',
+    linkedStudentIds: ['stu-1'],
+    active: true,
+  };
+  const teacherDoc = buildMemberRoleIndexDoc(teacher);
+  assert.equal(teacherDoc.email, 'guru1@sekolah.id');
+  assert.equal(teacherDoc.role, 'guru');
+  assert.deepEqual(teacherDoc.linkedStudentIds, []);
+});
+
+test('stripUndefined menghapus field undefined tanpa merusak instance objek seperti FieldValue/serverTimestamp', () => {
+  class FakeFieldValue {
+    _methodName = 'serverTimestamp';
+  }
+  const sentinel = new FakeFieldValue();
+  const date = new Date('2027-01-02T00:00:00.000Z');
+  const cleaned = stripUndefined({
+    name: 'LMS Pawitikra',
+    empty: undefined,
+    nested: { ok: true, drop: undefined },
+    updatedAt: sentinel,
+    checkedAt: date,
+  });
+
+  assert.equal('empty' in cleaned, false);
+  assert.equal('drop' in cleaned.nested, false);
+  assert.equal(cleaned.updatedAt, sentinel);
+  assert.equal(cleaned.updatedAt instanceof FakeFieldValue, true);
+  assert.equal(cleaned.checkedAt, date);
+});
+
+

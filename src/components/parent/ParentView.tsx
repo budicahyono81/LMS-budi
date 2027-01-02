@@ -157,29 +157,35 @@ export function ParentView({
         <h2 className="text-base font-semibold text-slate-900">
           Progres Pertemuan per Mata Pelajaran
         </h2>
-        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-5">
-          {subjectProgressRows.map((row) => (
-            <div key={row.subject.id} className="space-y-2">
-              <div className="flex items-center justify-between gap-2 text-sm">
-                <span className="font-medium text-slate-900 truncate">{row.subject.name}</span>
-                <span className="font-mono font-semibold text-slate-900 tabular-nums shrink-0">
-                  {row.percent}%
-                </span>
+        {subjectProgressRows.length === 0 ? (
+          <p className="text-sm text-slate-500">
+            Belum ada mata pelajaran atau pertemuan aktif untuk kelas anak Anda saat ini.
+          </p>
+        ) : (
+          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-5">
+            {subjectProgressRows.map((row) => (
+              <div key={row.subject.id} className="space-y-2">
+                <div className="flex items-center justify-between gap-2 text-sm">
+                  <span className="font-medium text-slate-900 truncate">{row.subject.name}</span>
+                  <span className="font-mono font-semibold text-slate-900 tabular-nums shrink-0">
+                    {row.percent}%
+                  </span>
+                </div>
+                <div className="h-2 rounded-full bg-slate-100 overflow-hidden">
+                  <div
+                    className={`h-full rounded-full ${
+                      row.percent === 100 ? 'bg-emerald-600' : 'bg-[#0F766E]'
+                    }`}
+                    style={{ width: `${row.percent}%` }}
+                  />
+                </div>
+                <p className="text-xs text-slate-500 tabular-nums">
+                  {row.completed} dari {row.total} pertemuan selesai
+                </p>
               </div>
-              <div className="h-2 rounded-full bg-slate-100 overflow-hidden">
-                <div
-                  className={`h-full rounded-full ${
-                    row.percent === 100 ? 'bg-emerald-600' : 'bg-[#0F766E]'
-                  }`}
-                  style={{ width: `${row.percent}%` }}
-                />
-              </div>
-              <p className="text-xs text-slate-500 tabular-nums">
-                {row.completed} dari {row.total} pertemuan selesai
-              </p>
-            </div>
-          ))}
-        </div>
+            ))}
+          </div>
+        )}
       </section>
 
       {/* Status Tugas Harian (tanpa kolom angka nilai, dengan catatan guru) */}
@@ -198,46 +204,54 @@ export function ParentView({
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100">
-              {childMeetings.map((m) => {
-                const sub = state.subjects.find((s) => s.id === m.subjectId);
-                const submission = state.assignmentSubmissions.find(
-                  (x) => x.meetingId === m.id && x.studentId === child.id
-                );
-                const minScore = getMeetingMinQuizScore(m, state.config.minQuizScore);
+              {childMeetings.length === 0 ? (
+                <tr>
+                  <td colSpan={4} className="px-5 py-6 text-center text-sm text-slate-500">
+                    Belum ada tugas harian aktif untuk mata pelajaran ini.
+                  </td>
+                </tr>
+              ) : (
+                childMeetings.map((m) => {
+                  const sub = state.subjects.find((s) => s.id === m.subjectId);
+                  const submission = state.assignmentSubmissions.find(
+                    (x) => x.meetingId === m.id && x.studentId === child.id
+                  );
+                  const minScore = getMeetingMinQuizScore(m, state.config.minQuizScore);
 
-                let statusKey: ParentStatusKey = 'none';
-                if (submission) {
-                  if (submission.score === null) {
-                    statusKey = 'pending';
-                  } else if (submission.score >= minScore) {
-                    statusKey = 'passed';
-                  } else {
-                    statusKey = 'remedial';
+                  let statusKey: ParentStatusKey = 'none';
+                  if (submission) {
+                    if (submission.score === null) {
+                      statusKey = 'pending';
+                    } else if (submission.score >= minScore) {
+                      statusKey = 'passed';
+                    } else {
+                      statusKey = 'remedial';
+                    }
                   }
-                }
-                const badge = getStatusBadge(statusKey);
-                const teacherNote = submission?.feedback?.trim() ?? '';
+                  const badge = getStatusBadge(statusKey);
+                  const teacherNote = submission?.feedback?.trim() ?? '';
 
-                return (
-                  <tr key={m.id} className="align-top hover:bg-slate-50/60">
-                    <td className="px-5 py-3">
-                      <p className="font-medium text-slate-900">{m.assignment.title}</p>
-                      <p className="text-xs text-slate-500">
-                        {sub?.name} · Pertemuan {m.orderNumber}
-                      </p>
-                    </td>
-                    <td className="px-4 py-3 font-mono text-xs text-slate-500 tabular-nums whitespace-nowrap">
-                      {submission ? formatDateTimeId(submission.submittedAt) : '—'}
-                    </td>
-                    <td className={`px-4 py-3 text-xs whitespace-nowrap ${badge.className}`}>
-                      {badge.label}
-                    </td>
-                    <td className="px-5 py-3 text-xs text-slate-700 leading-relaxed">
-                      {teacherNote ? teacherNote : <span className="text-slate-400">—</span>}
-                    </td>
-                  </tr>
-                );
-              })}
+                  return (
+                    <tr key={m.id} className="align-top hover:bg-slate-50/60">
+                      <td className="px-5 py-3">
+                        <p className="font-medium text-slate-900">{m.assignment.title}</p>
+                        <p className="text-xs text-slate-500">
+                          {sub?.name} · Pertemuan {m.orderNumber}
+                        </p>
+                      </td>
+                      <td className="px-4 py-3 font-mono text-xs text-slate-500 tabular-nums whitespace-nowrap">
+                        {submission ? formatDateTimeId(submission.submittedAt) : '—'}
+                      </td>
+                      <td className={`px-4 py-3 text-xs whitespace-nowrap ${badge.className}`}>
+                        {badge.label}
+                      </td>
+                      <td className="px-5 py-3 text-xs text-slate-700 leading-relaxed">
+                        {teacherNote ? teacherNote : <span className="text-slate-400">—</span>}
+                      </td>
+                    </tr>
+                  );
+                })
+              )}
             </tbody>
           </table>
         </div>

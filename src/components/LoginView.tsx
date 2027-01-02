@@ -97,14 +97,24 @@ export function LoginView({ config, onLogin, onGoogleLogin }: LoginViewProps) {
       {/* Kolom kanan: form login resmi */}
       <main className="flex-1 lg:col-span-6 xl:col-span-5 flex flex-col justify-center px-5 py-10 sm:px-10 lg:px-12 bg-white">
         <div className="w-full max-w-md mx-auto">
-          <div className="lg:hidden flex items-center gap-2 text-slate-900 mb-8">
-            <SchoolLogo
-              logoUrl={config.schoolLogoUrl}
-              schoolName={config.schoolName}
-              sizeClass="h-8 w-8"
-              iconClassName="h-5 w-5 text-blue-700"
-            />
-            <span className="font-display text-base font-semibold tracking-tight">LMS Pawitikra</span>
+          <div className="lg:hidden flex items-center gap-3 text-slate-900 mb-7">
+            <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-slate-200 bg-blue-50/70">
+              <SchoolLogo
+                logoUrl={config.schoolLogoUrl}
+                schoolName={config.schoolName}
+                sizeClass="h-7 w-7"
+                iconClassName="h-5 w-5 text-blue-700"
+              />
+            </div>
+            <div className="min-w-0">
+              <p className="font-display text-sm font-semibold tracking-tight text-slate-900 truncate">
+                LMS Pawitikra
+              </p>
+              <p className="text-xs text-slate-600 truncate">
+                {config.schoolName}
+                {config.npsn ? ` · NPSN ${config.npsn}` : ''}
+              </p>
+            </div>
           </div>
 
           <div className="hidden lg:flex items-center gap-3 mb-6">

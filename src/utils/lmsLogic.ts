@@ -113,6 +113,33 @@ export function validateHttpsUrl(
 }
 
 /**
+ * Mengubah tautan berbagi Google Drive menjadi tautan gambar langsung agar logo
+ * sekolah tampil normal di halaman login, sidebar, dan laporan cetak.
+ */
+export function resolveSchoolLogoUrl(rawInput?: string): string {
+  const trimmed = (rawInput ?? '').trim();
+  if (!trimmed) return '';
+  if (!/^https:\/\//i.test(trimmed)) return trimmed;
+
+  const fileMatch = trimmed.match(/drive\.google\.com\/file\/d\/([a-zA-Z0-9_-]+)/i);
+  if (fileMatch?.[1]) {
+    return `https://drive.google.com/thumbnail?id=${fileMatch[1]}&sz=w256`;
+  }
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.hostname.toLowerCase().endsWith('drive.google.com')) {
+      const id = parsed.searchParams.get('id');
+      if (id && /^[a-zA-Z0-9_-]+$/.test(id)) {
+        return `https://drive.google.com/thumbnail?id=${id}&sz=w256`;
+      }
+    }
+  } catch {
+    return trimmed;
+  }
+  return trimmed;
+}
+
+/**
  * Deteksi sumber tautan otomatis untuk menampilkan badge ikon dan nama layanan.
  */
 export function detectLinkSource(url: string): LinkBadgeInfo {

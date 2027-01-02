@@ -1,4 +1,4 @@
-import { useMemo, useState, type FormEvent } from 'react';
+import { useEffect, useMemo, useState, type FormEvent } from 'react';
 import {
   Check,
   ChevronLeft,
@@ -36,6 +36,7 @@ import {
   generateTemporaryPassword,
   hashPasswordLocal,
   normalizeSessionPolicy,
+  resolveSchoolLogoUrl,
   sanitizeUsername,
   suggestCohortCode,
   triggerCsvDownload,
@@ -66,6 +67,7 @@ interface SuperAdminViewProps {
   isCloudBusy?: boolean;
   onPushAllToCloud?: () => Promise<void>;
   onPullFromCloud?: () => Promise<void>;
+  onNavigateTab?: (tabId: string) => void;
 }
 
 const MANAGEABLE_ROLES: UserRole[] = [
@@ -90,15 +92,32 @@ export function SuperAdminView({
   isCloudBusy,
   onPushAllToCloud,
   onPullFromCloud,
+  onNavigateTab,
 }: SuperAdminViewProps) {
   // === Config state ===
   const [configDraft, setConfigDraft] = useState<SchoolConfig>(state.config);
   const [logoError, setLogoError] = useState('');
+  const [logoPreviewStatus, setLogoPreviewStatus] = useState<'empty' | 'loaded' | 'error'>('empty');
+
+  useEffect(() => {
+    setConfigDraft(state.config);
+  }, [state.config]);
 
   const handleSaveConfig = (e: FormEvent) => {
     e.preventDefault();
-    if (!configDraft.schoolName.trim()) {
-      onNotify('Nama sekolah tidak boleh kosong.', 'error');
+    const cleanSchoolName = configDraft.schoolName.trim();
+    if (!cleanSchoolName || cleanSchoolName.length > 160) {
+      onNotify('Nama sekolah wajib diisi (1–160 karakter).', 'error');
+      return;
+    }
+    const cleanNpsn = configDraft.npsn.trim();
+    if (cleanNpsn.length > 40) {
+      onNotify('NPSN maksimal 40 karakter.', 'error');
+      return;
+    }
+    const cleanAcademicYear = configDraft.academicYear.trim();
+    if (cleanAcademicYear.length < 4 || cleanAcademicYear.length > 30) {
+      onNotify('Tahun ajaran wajib 4–30 karakter (contoh: 2026/2027).', 'error');
       return;
     }
     const logoCheck = validateHttpsUrl(configDraft.schoolLogoUrl ?? '', { required: false });
@@ -107,22 +126,29 @@ export function SuperAdminView({
       onNotify('Periksa kembali tautan logo sekolah (wajib https://).', 'error');
       return;
     }
+    const resolvedLogoUrl = resolveSchoolLogoUrl(logoCheck.normalized);
+    if (resolvedLogoUrl.length > 600) {
+      setLogoError('Tautan logo terlalu panjang (maksimal 600 karakter).');
+      onNotify('Tautan logo terlalu panjang (maksimal 600 karakter).', 'error');
+      return;
+    }
     setLogoError('');
     const minScore = Math.max(0, Math.min(100, Number(configDraft.minQuizScore) || 0));
     const normalizedPolicy = normalizeSessionPolicy(configDraft.sessionPolicy);
+    const nextConfig: SchoolConfig = {
+      ...configDraft,
+      schoolName: cleanSchoolName,
+      schoolLogoUrl: resolvedLogoUrl,
+      npsn: cleanNpsn,
+      academicYear: cleanAcademicYear,
+      minQuizScore: minScore,
+      sessionPolicy: normalizedPolicy,
+    };
     onUpdateState((prev) => ({
       ...prev,
-      config: {
-        ...configDraft,
-        schoolName: configDraft.schoolName.trim(),
-        schoolLogoUrl: logoCheck.normalized,
-        npsn: configDraft.npsn.trim(),
-        academicYear: configDraft.academicYear.trim(),
-        minQuizScore: minScore,
-        sessionPolicy: normalizedPolicy,
-      },
+      config: nextConfig,
     }));
-    setConfigDraft((prev) => ({ ...prev, sessionPolicy: normalizedPolicy }));
+    setConfigDraft(nextConfig);
     onNotify('Konfigurasi sekolah dan kebijakan sesi berhasil disimpan.');
   };
 
@@ -144,7 +170,10 @@ export function SuperAdminView({
     email: string;
     identifier: string;
     password: string;
+    role: UserRole;
     roleLabel: string;
+    assignedCount?: number;
+    linkedCount?: number;
   } | null>(null);
   const [userForm, setUserForm] = useState({
     name: '',
@@ -155,12 +184,19 @@ export function SuperAdminView({
     identifier: '',
     classId: state.classes[0]?.id ?? '',
     linkedStudentIds: [] as string[],
+    assignmentKeys: [] as string[],
   });
   const [userError, setUserError] = useState('');
 
   const handleStartEditUser = (user: UserAccount) => {
     setEditingUserId(user.id);
     setCreatedCredential(null);
+    const existingKeys =
+      user.role === 'guru'
+        ? state.teacherAssignments
+            .filter((ta) => ta.teacherId === user.id)
+            .map((ta) => `${ta.subjectId}::${ta.classId}`)
+        : [];
     setUserForm({
       name: user.name,
       email: user.email,
@@ -170,6 +206,7 @@ export function SuperAdminView({
       identifier: user.identifier,
       classId: user.classId ?? state.classes[0]?.id ?? '',
       linkedStudentIds: user.linkedStudentIds ?? [],
+      assignmentKeys: existingKeys,
     });
     setUserError('');
   };
@@ -185,6 +222,7 @@ export function SuperAdminView({
       identifier: '',
       classId: state.classes[0]?.id ?? '',
       linkedStudentIds: [],
+      assignmentKeys: [],
     });
     setUserError('');
   };
@@ -241,27 +279,72 @@ export function SuperAdminView({
       return;
     }
 
+    const parseAssignmentKeys = (keys: string[]) => {
+      const seen = new Set<string>();
+      const out: Array<{ subjectId: string; classId: string }> = [];
+      for (const k of keys) {
+        if (seen.has(k)) continue;
+        seen.add(k);
+        const [subjectId, classId] = k.split('::');
+        if (subjectId && classId) {
+          out.push({ subjectId, classId });
+        }
+      }
+      return out;
+    };
+
+    const desiredPairs =
+      userForm.role === 'guru' ? parseAssignmentKeys(userForm.assignmentKeys) : [];
+
     if (editingUserId) {
-      onUpdateState((prev) => ({
-        ...prev,
-        users: prev.users.map((u) =>
-          u.id === editingUserId
-            ? {
-                ...u,
-                name,
-                email,
-                username,
-                passwordHash: rawPassword ? hashPasswordLocal(rawPassword) : u.passwordHash,
-                passwordUpdatedAt: rawPassword ? new Date().toISOString() : u.passwordUpdatedAt,
-                role: userForm.role,
-                identifier,
-                classId: userForm.role === 'siswa' ? userForm.classId : undefined,
-                linkedStudentIds:
-                  userForm.role === 'orang_tua' ? userForm.linkedStudentIds : undefined,
-              }
-            : u
-        ),
-      }));
+      const targetUserId = editingUserId;
+      onUpdateState((prev) => {
+        const nextAssignments =
+          userForm.role === 'guru'
+            ? [
+                ...prev.teacherAssignments.filter((ta) => ta.teacherId !== targetUserId),
+                ...desiredPairs.map((pair) => {
+                  const existing = prev.teacherAssignments.find(
+                    (ta) =>
+                      ta.teacherId === targetUserId &&
+                      ta.subjectId === pair.subjectId &&
+                      ta.classId === pair.classId
+                  );
+                  return existing ?? { id: createId('ta'), teacherId: targetUserId, ...pair };
+                }),
+              ]
+            : prev.teacherAssignments.filter((ta) => ta.teacherId !== targetUserId);
+        const nextClasses =
+          userForm.role === 'guru'
+            ? prev.classes
+            : prev.classes.map((c) =>
+                c.homeroomTeacherId === targetUserId
+                  ? { ...c, homeroomTeacherId: undefined }
+                  : c
+              );
+        return {
+          ...prev,
+          users: prev.users.map((u) =>
+            u.id === targetUserId
+              ? {
+                  ...u,
+                  name,
+                  email,
+                  username,
+                  passwordHash: rawPassword ? hashPasswordLocal(rawPassword) : u.passwordHash,
+                  passwordUpdatedAt: rawPassword ? new Date().toISOString() : u.passwordUpdatedAt,
+                  role: userForm.role,
+                  identifier,
+                  classId: userForm.role === 'siswa' ? userForm.classId : undefined,
+                  linkedStudentIds:
+                    userForm.role === 'orang_tua' ? userForm.linkedStudentIds : undefined,
+                }
+              : u
+          ),
+          teacherAssignments: nextAssignments,
+          classes: nextClasses,
+        };
+      });
       if (rawPassword) {
         setCreatedCredential({
           name,
@@ -269,13 +352,18 @@ export function SuperAdminView({
           email,
           identifier,
           password: rawPassword,
+          role: userForm.role,
           roleLabel: ROLE_LABELS[userForm.role],
+          assignedCount: userForm.role === 'guru' ? desiredPairs.length : undefined,
+          linkedCount:
+            userForm.role === 'orang_tua' ? userForm.linkedStudentIds.length : undefined,
         });
       }
       onNotify(`Akun ${name} (@${username}) diperbarui.`);
     } else {
+      const newUserId = createId('usr');
       const newUser: UserAccount = {
-        id: createId('usr'),
+        id: newUserId,
         name,
         email,
         username,
@@ -291,6 +379,17 @@ export function SuperAdminView({
       onUpdateState((prev) => ({
         ...prev,
         users: [...prev.users, newUser],
+        teacherAssignments:
+          userForm.role === 'guru' && desiredPairs.length > 0
+            ? [
+                ...prev.teacherAssignments,
+                ...desiredPairs.map((pair) => ({
+                  id: createId('ta'),
+                  teacherId: newUserId,
+                  ...pair,
+                })),
+              ]
+            : prev.teacherAssignments,
       }));
       setCreatedCredential({
         name,
@@ -298,9 +397,19 @@ export function SuperAdminView({
         email,
         identifier,
         password: rawPassword,
+        role: userForm.role,
         roleLabel: ROLE_LABELS[userForm.role],
+        assignedCount: userForm.role === 'guru' ? desiredPairs.length : undefined,
+        linkedCount:
+          userForm.role === 'orang_tua' ? userForm.linkedStudentIds.length : undefined,
       });
-      onNotify(`Akun ${ROLE_LABELS[userForm.role]} baru (${name} · @${username}) ditambahkan.`);
+      const assignNote =
+        userForm.role === 'guru' && desiredPairs.length > 0
+          ? ` dengan ${desiredPairs.length} penugasan mengajar`
+          : '';
+      onNotify(
+        `Akun ${ROLE_LABELS[userForm.role]} baru (${name} · @${username}) ditambahkan${assignNote}.`
+      );
     }
     resetUserForm();
   };
@@ -355,6 +464,15 @@ export function SuperAdminView({
     }));
   };
 
+  const handleToggleFormAssignment = (key: string) => {
+    setUserForm((prev) => ({
+      ...prev,
+      assignmentKeys: prev.assignmentKeys.includes(key)
+        ? prev.assignmentKeys.filter((k) => k !== key)
+        : [...prev.assignmentKeys, key],
+    }));
+  };
+
   const handleImportUsers = (
     newUsers: UserAccount[],
     role: ImportableUserRole,
@@ -393,6 +511,9 @@ export function SuperAdminView({
       ...prev,
       users: prev.users.filter((u) => u.id !== user.id),
       teacherAssignments: prev.teacherAssignments.filter((ta) => ta.teacherId !== user.id),
+      classes: prev.classes.map((c) =>
+        c.homeroomTeacherId === user.id ? { ...c, homeroomTeacherId: undefined } : c
+      ),
     }));
     onNotify(`Akun ${user.name} dihapus.`);
   };
@@ -639,6 +760,7 @@ export function SuperAdminView({
                     schoolName={configDraft.schoolName || 'Sekolah'}
                     sizeClass="h-10 w-10"
                     iconClassName="h-6 w-6 text-teal-700"
+                    onStatusChange={setLogoPreviewStatus}
                   />
                 </div>
                 <div className="flex-1 min-w-0 flex gap-2">
@@ -650,7 +772,7 @@ export function SuperAdminView({
                       setConfigDraft({ ...configDraft, schoolLogoUrl: e.target.value });
                       if (logoError) setLogoError('');
                     }}
-                    placeholder="https://sekolah.sch.id/assets/logo.png"
+                    placeholder="https://sekolah.sch.id/assets/logo.png atau link Google Drive"
                     className="flex-1 min-w-0 rounded-lg border border-slate-300 px-3.5 py-2 text-xs font-mono focus:border-teal-700 focus:outline-none focus:ring-2 focus:ring-teal-700/20"
                   />
                   {configDraft.schoolLogoUrl && (
@@ -669,9 +791,13 @@ export function SuperAdminView({
               </div>
               {logoError ? (
                 <p role="alert" className="mt-1.5 text-xs text-red-700">{logoError}</p>
+              ) : logoPreviewStatus === 'error' && configDraft.schoolLogoUrl?.trim() ? (
+                <p role="alert" className="mt-1.5 text-xs text-amber-800">
+                  Pratinjau logo gagal dimuat. Pastikan tautan mengarah langsung ke file gambar publik (PNG/JPG/SVG) atau tautan berbagi Google Drive sudah disetel ke &ldquo;Siapa saja yang memiliki tautan&rdquo;.
+                </p>
               ) : (
                 <p className="mt-1.5 text-xs text-slate-500">
-                  Gunakan tautan gambar langsung (PNG/JPG/SVG berawalan https://). Logo tampil resmi di halaman login, sidebar, dan cetak laporan.
+                  Mendukung tautan gambar langsung (PNG/JPG/SVG berawalan https://) dan tautan berbagi Google Drive (otomatis dikonversi). Logo tampil di halaman login, sidebar, dan laporan cetak.
                 </p>
               )}
             </div>
@@ -1085,6 +1211,70 @@ export function SuperAdminView({
             </div>
           </div>
 
+          {userForm.role === 'guru' && (
+            <div className="rounded-lg border border-slate-200 bg-slate-50/70 p-3.5 space-y-2.5">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <p className="text-xs font-medium text-slate-800">
+                  Penugasan Mengajar (Opsional) — pilih mata pelajaran dan kelas yang diampu
+                </p>
+                <span className="text-[11px] text-slate-500 tabular-nums">
+                  {userForm.assignmentKeys.length} dipilih
+                </span>
+              </div>
+              {state.subjects.length === 0 || state.classes.length === 0 ? (
+                <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-600">
+                  <span>Tambahkan data Kelas dan Mata Pelajaran terlebih dahulu untuk menugaskan guru.</span>
+                  {onNavigateTab && (
+                    <button
+                      type="button"
+                      onClick={() => onNavigateTab('academics')}
+                      className="font-medium text-teal-800 hover:underline cursor-pointer"
+                    >
+                      Buka Kelas &amp; Mapel
+                    </button>
+                  )}
+                </div>
+              ) : (
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2 max-h-56 overflow-y-auto pr-1">
+                  {state.subjects.map((sub) => (
+                    <div
+                      key={sub.id}
+                      className="rounded-lg border border-slate-200 bg-white p-2.5 space-y-1.5"
+                    >
+                      <p className="text-xs font-semibold text-slate-900 truncate">
+                        {sub.code} · {sub.name}
+                      </p>
+                      <div className="flex flex-wrap gap-1.5">
+                        {state.classes.map((cls) => {
+                          const key = `${sub.id}::${cls.id}`;
+                          const checked = userForm.assignmentKeys.includes(key);
+                          return (
+                            <label
+                              key={key}
+                              className={`inline-flex items-center gap-1 rounded-md border px-2 py-1 text-[11px] cursor-pointer transition-colors ${
+                                checked
+                                  ? 'border-teal-700 bg-teal-50 text-teal-900 font-medium'
+                                  : 'border-slate-200 bg-slate-50 text-slate-600 hover:bg-white'
+                              }`}
+                            >
+                              <input
+                                type="checkbox"
+                                checked={checked}
+                                onChange={() => handleToggleFormAssignment(key)}
+                                className="h-3 w-3 rounded border-slate-300 accent-teal-700"
+                              />
+                              <span>{cls.name}</span>
+                            </label>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          )}
+
           {userForm.role === 'orang_tua' && (
             <div className="rounded-lg border border-slate-200 bg-slate-50/70 p-3.5 space-y-2.5">
               <div className="flex items-center justify-between gap-2">
@@ -1160,6 +1350,34 @@ export function SuperAdminView({
                 {' · '}
                 Password: <code className="font-mono font-semibold text-slate-900 select-all">{createdCredential.password}</code>
               </p>
+              {createdCredential.role === 'guru' && createdCredential.assignedCount === 0 && (
+                <p className="text-amber-800">
+                  Guru ini belum memiliki penugasan mapel/kelas sehingga menu ajar masih kosong.{' '}
+                  {onNavigateTab && (
+                    <button
+                      type="button"
+                      onClick={() => onNavigateTab('academics')}
+                      className="font-semibold underline underline-offset-2 cursor-pointer"
+                    >
+                      Atur Mapel &amp; Kelas
+                    </button>
+                  )}
+                </p>
+              )}
+              {createdCredential.role === 'orang_tua' && createdCredential.linkedCount === 0 && (
+                <p className="text-amber-800">
+                  Akun orang tua ini belum ditautkan ke data siswa.{' '}
+                  {onNavigateTab && (
+                    <button
+                      type="button"
+                      onClick={() => onNavigateTab('relations')}
+                      className="font-semibold underline underline-offset-2 cursor-pointer"
+                    >
+                      Tautkan Anak
+                    </button>
+                  )}
+                </p>
+              )}
             </div>
             <div className="flex items-center gap-2 shrink-0">
               <button
@@ -1300,9 +1518,46 @@ export function SuperAdminView({
                               <span className="text-xs text-teal-800 font-medium">
                                 Anak: {linkedChildren.join(', ')}
                               </span>
+                            ) : onNavigateTab ? (
+                              <button
+                                type="button"
+                                onClick={() => onNavigateTab('relations')}
+                                className="text-xs font-medium text-amber-800 hover:underline cursor-pointer"
+                              >
+                                Tautkan Anak
+                              </button>
                             ) : (
                               <span className="text-xs text-slate-400">Belum tertaut</span>
                             )
+                          ) : user.role === 'guru' ? (
+                            (() => {
+                              const teacherLabels = state.teacherAssignments
+                                .filter((ta) => ta.teacherId === user.id)
+                                .map((ta) => {
+                                  const s = state.subjects.find((x) => x.id === ta.subjectId);
+                                  const c = classById.get(ta.classId);
+                                  return `${s?.code ?? s?.name ?? 'Mapel'} · ${c?.name ?? 'Kelas'}`;
+                                });
+                              if (teacherLabels.length > 0) {
+                                return (
+                                  <span className="text-xs text-teal-800 font-medium">
+                                    {teacherLabels.slice(0, 3).join(', ')}
+                                    {teacherLabels.length > 3 ? ` +${teacherLabels.length - 3}` : ''}
+                                  </span>
+                                );
+                              }
+                              return onNavigateTab ? (
+                                <button
+                                  type="button"
+                                  onClick={() => onNavigateTab('academics')}
+                                  className="text-xs font-medium text-amber-800 hover:underline cursor-pointer"
+                                >
+                                  Atur Mapel &amp; Kelas
+                                </button>
+                              ) : (
+                                <span className="text-xs text-slate-400">Belum ada mapel</span>
+                              );
+                            })()
                           ) : (
                             cls?.name ?? '—'
                           )}

@@ -54,6 +54,7 @@ import {
   parseQuizQuestionsJson,
   parseUserImportText,
   previewClassPromotion,
+  resolveSchoolLogoUrl,
   serializeBackupJson,
   suggestCohortCode,
   summarizeLMSState,
@@ -1717,6 +1718,23 @@ test('evaluateSessionExpiry enforces role-specific max duration and staff idle t
     false
   );
 });
+
+test('resolveSchoolLogoUrl mengonversi tautan berbagi Google Drive dan mempertahankan URL langsung', () => {
+  assert.equal(resolveSchoolLogoUrl(''), '');
+  assert.equal(
+    resolveSchoolLogoUrl('https://drive.google.com/file/d/1AbCdEfGhIjKlMnOpQrSt/view?usp=sharing'),
+    'https://drive.google.com/thumbnail?id=1AbCdEfGhIjKlMnOpQrSt&sz=w256'
+  );
+  assert.equal(
+    resolveSchoolLogoUrl('https://drive.google.com/open?id=1XyZ987654321'),
+    'https://drive.google.com/thumbnail?id=1XyZ987654321&sz=w256'
+  );
+  assert.equal(
+    resolveSchoolLogoUrl('https://sekolah.sch.id/assets/logo.png'),
+    'https://sekolah.sch.id/assets/logo.png'
+  );
+});
+
 
 
 

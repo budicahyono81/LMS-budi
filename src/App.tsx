@@ -120,9 +120,12 @@ export default function App() {
   const [selectedParentSubjectId, setSelectedParentSubjectId] = useState<string>('all');
   const [toasts, setToasts] = useState<ToastMessage[]>([]);
   const [firebaseUser, setFirebaseUser] = useState<User | null>(null);
-  const [cloudProfile, setCloudProfile] = useState<{ role: UserRole; schoolId: string } | null>(
-    null
-  );
+  const [cloudProfile, setCloudProfile] = useState<{
+    role: UserRole;
+    schoolId: string;
+    memberId?: string;
+    linkedStudentIds?: string[];
+  } | null>(null);
   const [isCloudBusy, setIsCloudBusy] = useState(false);
   const [cloudError, setCloudError] = useState<string | null>(null);
   const [sessionMeta, setSessionMeta] = useState<StoredSessionMeta | null>(() =>
@@ -163,6 +166,12 @@ export default function App() {
     }
   }, [state, notify]);
 
+  // Sinkronkan judul tab browser dengan nama sekolah aktif
+  useEffect(() => {
+    const cleanName = state.config.schoolName.trim();
+    document.title = cleanName ? `LMS Pawitikra — ${cleanName}` : 'LMS Pawitikra';
+  }, [state.config.schoolName]);
+
   // Dengarkan perubahan autentikasi Google (Firebase Auth)
   useEffect(() => {
     const unsubscribe = onAuthStateChanged(auth, (fbUser) => {
@@ -195,18 +204,30 @@ export default function App() {
         try {
           const profile = await ensureCloudSessionProfile(fbUser, stateRef.current.config);
           if (!profile) return;
-          setCloudProfile({ role: profile.role, schoolId: profile.schoolId });
+          setCloudProfile({
+            role: profile.role,
+            schoolId: profile.schoolId,
+            memberId: profile.memberId,
+            linkedStudentIds: profile.linkedStudentIds,
+          });
           setCloudError(null);
 
-          const loaded = await loadSchoolStateFromCloud(profile.schoolId, fbUser);
+          const loaded = await loadSchoolStateFromCloud(profile.schoolId, fbUser, {
+            role: profile.role,
+            memberId: profile.memberId,
+            linkedStudentIds: profile.linkedStudentIds,
+          });
+          const emailLower = (fbUser.email ?? '').toLowerCase();
           if (!loaded.isEmpty && loaded.state) {
             learningOwnerMapRef.current = loaded.ownerMap;
             lastSyncedStateRef.current = loaded.state;
             cloudReadyRef.current = true;
             setState(loaded.state);
-            const matchedUser = loaded.state.users.find(
-              (u) => u.email.toLowerCase() === (fbUser.email ?? '').toLowerCase() && u.active
-            );
+            const matchedUser =
+              (profile.memberId
+                ? loaded.state.users.find((u) => u.id === profile.memberId && u.active)
+                : undefined) ??
+              loaded.state.users.find((u) => u.email.toLowerCase() === emailLower && u.active);
             if (matchedUser) {
               setSessionUserId(matchedUser.id);
               setActiveNavId(ROLE_NAV_MAP[matchedUser.role][0].id);
@@ -216,9 +237,11 @@ export default function App() {
             }
           } else {
             cloudReadyRef.current = false;
-            const localMatch = stateRef.current.users.find(
-              (u) => u.email.toLowerCase() === (fbUser.email ?? '').toLowerCase() && u.active
-            );
+            const localMatch =
+              (profile.memberId
+                ? stateRef.current.users.find((u) => u.id === profile.memberId && u.active)
+                : undefined) ??
+              stateRef.current.users.find((u) => u.email.toLowerCase() === emailLower && u.active);
             if (localMatch) {
               setSessionUserId(localMatch.id);
               setActiveNavId(ROLE_NAV_MAP[localMatch.role][0].id);
@@ -283,15 +306,20 @@ export default function App() {
       if (matched) return matched;
     }
     if (firebaseUser && cloudProfile) {
+      const byMemberId = cloudProfile.memberId
+        ? state.users.find((u) => u.id === cloudProfile.memberId && u.active)
+        : undefined;
+      if (byMemberId) return byMemberId;
       const emailLower = (firebaseUser.email ?? '').toLowerCase();
       const byEmail = state.users.find((u) => u.email.toLowerCase() === emailLower && u.active);
       if (byEmail) return byEmail;
       return {
-        id: firebaseUser.uid,
+        id: cloudProfile.memberId ?? firebaseUser.uid,
         name: firebaseUser.displayName || emailLower.split('@')[0] || 'Pengguna Google',
         email: emailLower,
         role: cloudProfile.role,
         identifier: firebaseUser.uid.slice(0, 12).toUpperCase(),
+        linkedStudentIds: cloudProfile.linkedStudentIds,
         active: true,
       };
     }
@@ -627,7 +655,12 @@ export default function App() {
       const refreshedProfile = await ensureCloudSessionProfile(firebaseUser, state.config);
       const targetSchoolId = refreshedProfile?.schoolId ?? cloudProfile.schoolId;
       if (refreshedProfile) {
-        setCloudProfile({ role: refreshedProfile.role, schoolId: targetSchoolId });
+        setCloudProfile({
+          role: refreshedProfile.role,
+          schoolId: targetSchoolId,
+          memberId: refreshedProfile.memberId,
+          linkedStudentIds: refreshedProfile.linkedStudentIds,
+        });
       }
       const count = await uploadFullStateToCloud(
         targetSchoolId,
@@ -656,7 +689,11 @@ export default function App() {
     setIsCloudBusy(true);
     setCloudError(null);
     try {
-      const loaded = await loadSchoolStateFromCloud(cloudProfile.schoolId, firebaseUser);
+      const loaded = await loadSchoolStateFromCloud(cloudProfile.schoolId, firebaseUser, {
+        role: cloudProfile.role,
+        memberId: cloudProfile.memberId,
+        linkedStudentIds: cloudProfile.linkedStudentIds,
+      });
       if (!loaded.isEmpty && loaded.state) {
         learningOwnerMapRef.current = loaded.ownerMap;
         lastSyncedStateRef.current = loaded.state;
@@ -1164,6 +1201,7 @@ export default function App() {
             isCloudBusy={isCloudBusy}
             onPushAllToCloud={handlePushAllToCloud}
             onPullFromCloud={handlePullFromCloud}
+            onNavigateTab={setActiveNavId}
           />
         )}
         {currentUser.role === 'kepala_sekolah' && (
@@ -1219,6 +1257,7 @@ export default function App() {
               onSelectRecapClassScope={setRecapClassScope}
               onUpdateState={setState}
               onNotify={notify}
+              onNavigateTab={setActiveNavId}
             />
           )
         )}
@@ -1247,6 +1286,7 @@ export default function App() {
               onSelectMeetingId={setSelectedStudentMeetingId}
               onUpdateState={setState}
               onNotify={notify}
+              onNavigateTab={setActiveNavId}
             />
           )
         )}

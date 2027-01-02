@@ -8,6 +8,8 @@ import {
   query,
   serverTimestamp,
   setDoc,
+  updateDoc,
+  where,
   writeBatch,
   type DocumentData,
 } from 'firebase/firestore';
@@ -32,6 +34,8 @@ import { normalizeSessionPolicy } from '../utils/lmsLogic';
 import { APP_VERSION, CURRENT_SCHEMA_VERSION, migrateLMSState } from '../utils/versioning';
 import {
   BOOTSTRAPPED_ADMIN_EMAIL,
+  buildMemberRoleIndexDoc,
+  encodeEmailKey,
   parseCloudErrorMessage,
   sanitizeMemberDoc,
   stripUndefined,
@@ -43,6 +47,7 @@ import { OperationType, db, handleFirestoreError } from './firebase';
 
 export {
   BOOTSTRAPPED_ADMIN_EMAIL,
+  encodeEmailKey,
   parseCloudErrorMessage,
   validateStateForCloud,
   type CloudValidationIssue,
@@ -142,6 +147,8 @@ export function createEmptyOwnerMap(): LearningOwnerMap {
 export interface CloudBootstrapResult {
   role: UserRole;
   schoolId: string;
+  memberId?: string;
+  linkedStudentIds?: string[];
   isNewSchool: boolean;
   schoolExists: boolean;
 }
@@ -219,36 +226,98 @@ export async function ensureCloudSessionProfile(
     }
   }
 
-  // 3. Cek atau buat /userDirectory/{uid}
+  // 3. Cari peran resmi dari indeks /schools/{schoolId}/memberRoles/{emailKey}
+  const emailKey = encodeEmailKey(emailLower);
+  let assignedRole: UserRole | null = null;
+  let assignedMemberId: string | undefined;
+  let assignedLinkedIds: string[] = [];
+
+  if (schoolExists) {
+    try {
+      const roleSnap = await getDoc(doc(db, 'schools', schoolId, 'memberRoles', emailKey));
+      if (roleSnap.exists()) {
+        const rd = roleSnap.data();
+        if (typeof rd.role === 'string') assignedRole = rd.role as UserRole;
+        if (typeof rd.memberId === 'string') assignedMemberId = rd.memberId;
+        if (Array.isArray(rd.linkedStudentIds)) {
+          assignedLinkedIds = (rd.linkedStudentIds as string[]).slice(0, 10);
+        }
+      }
+    } catch (error) {
+      // Pengguna baru yang belum terdaftar di memberRoles akan tetap ditangani aman dengan fallback peran siswa.
+      console.warn('Indeks peran email belum ditemukan atau belum tersedia:', error);
+    }
+  }
+
+  // 4. Cek atau buat /userDirectory/{uid}
   const dirPath = `userDirectory/${uid}`;
-  let resolvedRole: UserRole = isBootstrapAdmin ? 'super_admin' : 'siswa';
+  const fallbackRole: UserRole = isBootstrapAdmin ? 'super_admin' : (assignedRole ?? 'siswa');
+  let resolvedRole: UserRole = fallbackRole;
   try {
-    const dirSnap = await getDoc(doc(db, 'userDirectory', uid));
+    const dirRef = doc(db, 'userDirectory', uid);
+    const dirSnap = await getDoc(dirRef);
+    const cleanDisplayName = (firebaseUser.displayName || emailLower.split('@')[0] || 'Pengguna')
+      .trim()
+      .slice(0, 120);
+
     if (dirSnap.exists()) {
       const data = dirSnap.data();
       if (typeof data.role === 'string') {
         resolvedRole = data.role as UserRole;
       }
-      if (isBootstrapAdmin && resolvedRole !== 'super_admin') {
+      if (isBootstrapAdmin) {
         resolvedRole = 'super_admin';
+      } else if (assignedRole && assignedMemberId) {
+        // Sinkronkan peran, memberId, dan relasi anak jika admin mengubah data di memberRoles
+        const existingLinked = Array.isArray(data.linkedStudentIds)
+          ? (data.linkedStudentIds as string[])
+          : [];
+        const needsSync =
+          data.role !== assignedRole ||
+          data.memberId !== assignedMemberId ||
+          data.emailKey !== emailKey ||
+          JSON.stringify(existingLinked) !== JSON.stringify(assignedLinkedIds);
+        if (needsSync) {
+          await updateDoc(dirRef, {
+            displayName: cleanDisplayName,
+            role: assignedRole,
+            memberId: assignedMemberId,
+            emailKey,
+            linkedStudentIds: assignedLinkedIds,
+            updatedAt: serverTimestamp(),
+          });
+          resolvedRole = assignedRole;
+        }
       }
       return {
         role: resolvedRole,
         schoolId: typeof data.schoolId === 'string' ? data.schoolId : schoolId,
+        memberId: assignedMemberId ?? (typeof data.memberId === 'string' ? data.memberId : undefined),
+        linkedStudentIds:
+          assignedRole && assignedMemberId
+            ? assignedLinkedIds
+            : Array.isArray(data.linkedStudentIds)
+              ? (data.linkedStudentIds as string[])
+              : [],
         isNewSchool,
         schoolExists: true,
       };
     }
 
     if (isBootstrapAdmin || schoolExists) {
-      await setDoc(doc(db, 'userDirectory', uid), {
+      await setDoc(dirRef, {
         uid,
         email: emailLower,
-        displayName: (firebaseUser.displayName || emailLower.split('@')[0] || 'Pengguna')
-          .trim()
-          .slice(0, 120),
+        displayName: cleanDisplayName,
         schoolId,
         role: resolvedRole,
+        ...(assignedRole && assignedMemberId
+          ? {
+              memberId: assignedMemberId,
+              emailKey,
+              linkedStudentIds: assignedLinkedIds,
+            }
+          : {}),
         createdAt: serverTimestamp(),
         updatedAt: serverTimestamp(),
       });
@@ -260,6 +329,8 @@ export async function ensureCloudSessionProfile(
   return {
     role: resolvedRole,
     schoolId,
+    memberId: assignedMemberId,
+    linkedStudentIds: assignedLinkedIds,
     isNewSchool,
     schoolExists,
   };
@@ -270,7 +341,8 @@ export async function ensureCloudSessionProfile(
  */
 export async function loadSchoolStateFromCloud(
   schoolId: string,
-  firebaseUser: User
+  firebaseUser: User,
+  profile?: { role?: UserRole; memberId?: string; linkedStudentIds?: string[] }
 ): Promise<{ state: LMSState | null; isEmpty: boolean; ownerMap: LearningOwnerMap }> {
   const ownerMap = createEmptyOwnerMap();
   const schoolPath = `schools/${schoolId}`;
@@ -294,6 +366,76 @@ export async function loadSchoolStateFromCloud(
     }
   };
 
+  const effectiveRole = profile?.role ?? 'siswa';
+  const isStaff =
+    effectiveRole === 'super_admin' ||
+    effectiveRole === 'kepala_sekolah' ||
+    effectiveRole === 'guru';
+
+  const readScopedMembers = async (): Promise<DocumentData[]> => {
+    const subPath = `schools/${schoolId}/members`;
+    try {
+      const emailLower = (firebaseUser.email ?? '').toLowerCase();
+      const queries = [
+        query(collection(db, subPath), where('email', '==', emailLower), limit(5)),
+      ];
+      const linked = (profile?.linkedStudentIds ?? []).slice(0, 10);
+      if (linked.length > 0) {
+        queries.push(query(collection(db, subPath), where('id', 'in', linked), limit(10)));
+      }
+      const snaps = await Promise.all(queries.map((q) => getDocs(q)));
+      const byId = new Map<string, DocumentData>();
+      for (const snap of snaps) {
+        for (const d of snap.docs) {
+          const item = { ...d.data(), id: d.data().id ?? d.id };
+          byId.set(String(item.id), item);
+        }
+      }
+      return Array.from(byId.values());
+    } catch (error) {
+      handleFirestoreError(error, OperationType.LIST, subPath);
+    }
+  };
+
+  const readScopedLearning = async (subName: string): Promise<DocumentData[]> => {
+    const subPath = `schools/${schoolId}/${subName}`;
+    try {
+      const targetStudentIds = Array.from(
+        new Set([
+          ...(profile?.memberId ? [profile.memberId] : []),
+          ...(profile?.linkedStudentIds ?? []),
+        ])
+      ).slice(0, 10);
+      const queries = [
+        query(
+          collection(db, subPath),
+          where('ownerUid', '==', firebaseUser.uid),
+          limit(COLLECTION_QUERY_LIMIT)
+        ),
+      ];
+      if (targetStudentIds.length > 0) {
+        queries.push(
+          query(
+            collection(db, subPath),
+            where('studentId', 'in', targetStudentIds),
+            limit(COLLECTION_QUERY_LIMIT)
+          )
+        );
+      }
+      const snaps = await Promise.all(queries.map((q) => getDocs(q)));
+      const byId = new Map<string, DocumentData>();
+      for (const snap of snaps) {
+        for (const d of snap.docs) {
+          const item = { ...d.data(), id: d.data().id ?? d.id };
+          byId.set(String(item.id), item);
+        }
+      }
+      return Array.from(byId.values());
+    } catch (error) {
+      handleFirestoreError(error, OperationType.LIST, subPath);
+    }
+  };
+
   const [
     membersDocs,
     classesDocs,
@@ -309,18 +451,18 @@ export async function loadSchoolStateFromCloud(
     discussionPartDocs,
     threadDocs,
   ] = await Promise.all([
-    readSub('members'),
+    isStaff ? readSub('members') : readScopedMembers(),
     readSub('classes'),
     readSub('subjects'),
     readSub('teacherAssignments'),
     readSub('meetings'),
     readSub('announcements'),
     readSub('calendarEvents'),
-    readSub('attendanceRecords'),
-    readSub('materialCompletions'),
-    readSub('assignmentSubmissions'),
-    readSub('quizAttempts'),
-    readSub('discussionParticipations'),
+    isStaff ? readSub('attendanceRecords') : readScopedLearning('attendanceRecords'),
+    isStaff ? readSub('materialCompletions') : readScopedLearning('materialCompletions'),
+    isStaff ? readSub('assignmentSubmissions') : readScopedLearning('assignmentSubmissions'),
+    isStaff ? readSub('quizAttempts') : readScopedLearning('quizAttempts'),
+    isStaff ? readSub('discussionParticipations') : readScopedLearning('discussionParticipations'),
     readSub('discussionThreads'),
   ]);
 
@@ -449,29 +591,60 @@ export async function syncStateDiffToCloud(
     prevState.schemaVersion !== nextState.schemaVersion ||
     prevState.appVersion !== nextState.appVersion
   ) {
+    const schoolRef = doc(db, 'schools', schoolId);
+    const cleanYear = (nextState.config.academicYear ?? '').trim();
+    const schoolFields = stripUndefined({
+      schoolName: (nextState.config.schoolName || 'LMS Pawitikra').trim().slice(0, 160),
+      schoolLogoUrl: (nextState.config.schoolLogoUrl ?? '').trim(),
+      npsn: (nextState.config.npsn ?? '').trim().slice(0, 40),
+      academicYear: cleanYear.length >= 4 ? cleanYear.slice(0, 30) : '2026/2027',
+      activeSemester: nextState.config.activeSemester === 'Genap' ? 'Genap' : 'Ganjil',
+      meetingsEnabled: nextState.config.meetingsEnabled !== false,
+      minQuizScore: Math.max(0, Math.min(100, Number(nextState.config.minQuizScore) || 0)),
+      strictSequentialLocking: nextState.config.strictSequentialLocking !== false,
+      sessionPolicy: normalizeSessionPolicy(nextState.config.sessionPolicy),
+      schemaVersion: nextState.schemaVersion ?? CURRENT_SCHEMA_VERSION,
+      appVersion: (nextState.appVersion ?? APP_VERSION).slice(0, 32),
+    });
+
+    let schoolDocExists = true;
     try {
-      await setDoc(
-        doc(db, 'schools', schoolId),
-        stripUndefined({
-          schoolName: nextState.config.schoolName,
-          schoolLogoUrl: nextState.config.schoolLogoUrl ?? '',
-          npsn: nextState.config.npsn,
-          academicYear: nextState.config.academicYear,
-          activeSemester: nextState.config.activeSemester,
-          meetingsEnabled: nextState.config.meetingsEnabled,
-          minQuizScore: nextState.config.minQuizScore,
-          strictSequentialLocking: nextState.config.strictSequentialLocking,
-          sessionPolicy: normalizeSessionPolicy(nextState.config.sessionPolicy),
-          schemaVersion: nextState.schemaVersion ?? CURRENT_SCHEMA_VERSION,
-          appVersion: nextState.appVersion ?? APP_VERSION,
+      const snap = await getDoc(schoolRef);
+      schoolDocExists = snap.exists();
+    } catch {
+      schoolDocExists = true;
+    }
+
+    const opType = schoolDocExists ? OperationType.UPDATE : OperationType.CREATE;
+    try {
+      if (schoolDocExists) {
+        await setDoc(
+          schoolRef,
+          {
+            ...schoolFields,
+            updatedAt: serverTimestamp(),
+          },
+          { merge: true }
+        );
+      } else {
+        await setDoc(schoolRef, {
+          ownerUid: actorUid,
+          ...schoolFields,
+          createdAt: serverTimestamp(),
           updatedAt: serverTimestamp(),
-        }),
-        { merge: true }
-      );
+        });
+      }
     } catch (error) {
-      handleFirestoreError(error, OperationType.UPDATE, `schools/${schoolId}`);
+      handleFirestoreError(error, opType, `schools/${schoolId}`);
     }
   }
+
+  const prevRoleEntries = prevState.users
+    .filter((u) => u.active !== false)
+    .map((u) => ({ id: encodeEmailKey(u.email), user: u }));
+  const nextRoleEntries = nextState.users
+    .filter((u) => u.active !== false)
+    .map((u) => ({ id: encodeEmailKey(u.email), user: u }));
 
   ops.push(
     ...diffCollection(
@@ -479,6 +652,12 @@ export async function syncStateDiffToCloud(
       prevState.users,
       nextState.users,
       sanitizeMemberDoc
+    ),
+    ...diffCollection(
+      `schools/${schoolId}/memberRoles`,
+      prevRoleEntries,
+      nextRoleEntries,
+      (entry) => buildMemberRoleIndexDoc(entry.user)
     ),
     ...diffCollection(
       `schools/${schoolId}/classes`,

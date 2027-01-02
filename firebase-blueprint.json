@@ -22,10 +22,26 @@
         "displayName": { "type": "string", "minLength": 1, "maxLength": 120 },
         "schoolId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "role": { "type": "string", "enum": ["super_admin", "kepala_sekolah", "guru", "siswa", "orang_tua"] },
+        "memberId": { "type": "string", "maxLength": 128 },
+        "emailKey": { "type": "string", "maxLength": 128 },
+        "linkedStudentIds": { "type": "array" },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["uid", "email", "displayName", "schoolId", "role", "createdAt", "updatedAt"]
+    },
+    "MemberRoleIndex": {
+      "title": "MemberRoleIndex",
+      "description": "Admin-managed verified email-to-role index enabling non-admin Google sign-in users to resolve their exact role and linked students safely.",
+      "type": "object",
+      "properties": {
+        "email": { "type": "string", "format": "email", "minLength": 3, "maxLength": 180 },
+        "memberId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "role": { "type": "string", "enum": ["super_admin", "kepala_sekolah", "guru", "siswa", "orang_tua"] },
+        "linkedStudentIds": { "type": "array" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["email", "memberId", "role", "linkedStudentIds", "updatedAt"]
     },
     "School": {
       "title": "School",
@@ -234,6 +250,10 @@
     "/schools/{schoolId}/members/{memberId}": {
       "schema": { "$ref": "#/entities/SchoolMember" },
       "description": "School user roster with PII protection."
+    },
+    "/schools/{schoolId}/memberRoles/{emailKey}": {
+      "schema": { "$ref": "#/entities/MemberRoleIndex" },
+      "description": "Admin-managed email-to-role lookup index for Google sign-in RBAC resolution."
     },
     "/schools/{schoolId}/classes/{classId}": {
       "schema": { "$ref": "#/entities/SchoolClass" },

@@ -1,13 +1,20 @@
 import { Fragment, useEffect, useMemo, useState } from 'react';
 import {
   AlertTriangle,
+  BookOpen,
+  CalendarDays,
   CheckCircle2,
+  ClipboardCheck,
   Copy,
   Download,
   ExternalLink,
+  FileSpreadsheet,
+  Megaphone,
+  MessageSquare,
   Plus,
   Search,
   Trash2,
+  Users,
   X,
 } from 'lucide-react';
 import type { LMSState, Meeting, UserAccount } from '../../types/lms';
@@ -46,6 +53,7 @@ interface TeacherViewProps {
   onSelectRecapClassScope: (scope: 'all' | string) => void;
   onUpdateState: (updater: (prev: LMSState) => LMSState) => void;
   onNotify: (message: string, variant?: 'success' | 'error' | 'info') => void;
+  onNavigateTab?: (tabId: string) => void;
 }
 
 export function TeacherView({
@@ -62,6 +70,7 @@ export function TeacherView({
   onSelectRecapClassScope,
   onUpdateState,
   onNotify,
+  onNavigateTab,
 }: TeacherViewProps) {
   const teacherAssignments = useMemo(
     () => state.teacherAssignments.filter((ta) => ta.teacherId === currentUser.id),
@@ -694,9 +703,119 @@ export function TeacherView({
   };
 
   if (!selectedAssignment) {
+    const homeroomClasses = state.classes.filter(
+      (c) => c.homeroomTeacherId === currentUser.id
+    );
+    const roleMenus = [
+      {
+        title: 'Pertemuan & Tautan',
+        desc: 'Susun pertemuan, materi, tugas, kuis, dan tautan pertemuan daring.',
+        Icon: BookOpen,
+      },
+      {
+        title: 'Cek & Nilai Tugas',
+        desc: 'Periksa kiriman tugas, verifikasi nilai kuis, dan buka remidi siswa.',
+        Icon: ClipboardCheck,
+      },
+      {
+        title: 'Diskusi Siswa',
+        desc: 'Buat topik diskusi kelas, balas pertanyaan, dan nilai keaktifan.',
+        Icon: MessageSquare,
+      },
+      {
+        title: 'Rekap & Unduh Nilai',
+        desc: 'Lihat rekap presensi dan nilai tiap pertemuan serta ekspor CSV.',
+        Icon: FileSpreadsheet,
+      },
+    ];
     return (
-      <div className="bg-white border border-slate-200 rounded-xl p-8 text-center text-sm text-slate-600">
-        Belum ada penugasan kelas/mata pelajaran untuk akun guru ini. Hubungi Super Admin untuk menetapkan kelas.
+      <div className="space-y-6">
+        <div className="bg-white border border-slate-200 rounded-2xl p-6 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+          <div className="space-y-1">
+            <p className="text-xs font-medium text-teal-800">Beranda Guru</p>
+            <h1 className="text-2xl font-semibold tracking-tight text-slate-900">
+              Selamat datang, {currentUser.name}
+            </h1>
+            <p className="text-sm text-slate-600">
+              NIP / ID: <span className="font-mono tabular-nums">{currentUser.identifier}</span>
+              {' · '}
+              {state.config.schoolName} ({state.config.academicYear} · Semester {state.config.activeSemester})
+            </p>
+          </div>
+          {onNavigateTab && (
+            <div className="flex flex-wrap gap-2 shrink-0">
+              <button
+                type="button"
+                onClick={() => onNavigateTab('calendar')}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3.5 py-2 text-xs font-medium text-slate-800 hover:bg-slate-50 cursor-pointer"
+              >
+                <CalendarDays className="h-4 w-4 text-teal-700" aria-hidden="true" />
+                <span>Kalender Pendidikan</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => onNavigateTab('announcements')}
+                className="inline-flex items-center gap-1.5 rounded-lg bg-[#0F766E] px-3.5 py-2 text-xs font-medium text-white hover:bg-[#115E59] cursor-pointer"
+              >
+                <Megaphone className="h-4 w-4" aria-hidden="true" />
+                <span>Pengumuman</span>
+              </button>
+            </div>
+          )}
+        </div>
+
+        {homeroomClasses.length > 0 && (
+          <section className="bg-white border border-slate-200 rounded-2xl p-5 space-y-3">
+            <div className="flex items-center gap-2">
+              <Users className="h-4 w-4 text-teal-700" aria-hidden="true" />
+              <h2 className="text-base font-semibold text-slate-900">Kelas Binaan (Wali Kelas)</h2>
+            </div>
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
+              {homeroomClasses.map((cls) => {
+                const count = state.users.filter(
+                  (u) => u.role === 'siswa' && u.classId === cls.id
+                ).length;
+                return (
+                  <div
+                    key={cls.id}
+                    className="rounded-xl border border-slate-200 bg-slate-50/70 p-4"
+                  >
+                    <p className="text-sm font-semibold text-slate-900">Kelas {cls.name}</p>
+                    <p className="mt-1 text-xs text-slate-600 tabular-nums">
+                      Tingkat {cls.gradeLevel} · {count} siswa terdaftar
+                    </p>
+                  </div>
+                );
+              })}
+            </div>
+          </section>
+        )}
+
+        <section className="bg-amber-50/70 border border-amber-200 rounded-2xl p-5 space-y-1.5">
+          <h2 className="text-sm font-semibold text-amber-900">
+            Menunggu Penugasan Mata Pelajaran &amp; Kelas
+          </h2>
+          <p className="text-sm text-amber-900/90 leading-relaxed">
+            Akun guru Anda sudah aktif dan memiliki akses penuh. Agar empat menu pembelajaran di bawah bisa digunakan, minta Super Admin menetapkan mata pelajaran dan kelas ajar Anda melalui menu <span className="font-semibold">Manajemen Akun</span> atau <span className="font-semibold">Kelas &amp; Mapel</span>.
+          </p>
+        </section>
+
+        <section className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+          {roleMenus.map(({ title, desc, Icon }) => (
+            <div
+              key={title}
+              className="bg-white border border-slate-200 rounded-xl p-4 flex items-start gap-3"
+            >
+              <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-slate-100 text-slate-600">
+                <Icon className="h-4 w-4" aria-hidden="true" />
+              </div>
+              <div className="min-w-0">
+                <h3 className="text-sm font-semibold text-slate-900">{title}</h3>
+                <p className="mt-0.5 text-xs text-slate-600 leading-relaxed">{desc}</p>
+              </div>
+            </div>
+          ))}
+        </section>
       </div>
     );
   }

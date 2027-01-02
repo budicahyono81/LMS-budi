@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import { BookOpen } from 'lucide-react';
+import { resolveSchoolLogoUrl } from '../utils/lmsLogic';
 
 interface SchoolLogoProps {
   logoUrl?: string;
@@ -7,6 +8,7 @@ interface SchoolLogoProps {
   sizeClass?: string;
   iconClassName?: string;
   className?: string;
+  onStatusChange?: (status: 'empty' | 'loaded' | 'error') => void;
 }
 
 /**
@@ -19,16 +21,19 @@ export function SchoolLogo({
   sizeClass = 'h-7 w-7',
   iconClassName = 'h-5 w-5 text-teal-700',
   className = '',
+  onStatusChange,
 }: SchoolLogoProps) {
   const [failed, setFailed] = useState(false);
+  const resolved = resolveSchoolLogoUrl(logoUrl);
 
   useEffect(() => {
     setFailed(false);
-  }, [logoUrl]);
+    if (!resolved) {
+      onStatusChange?.('empty');
+    }
+  }, [resolved, onStatusChange]);
 
-  const trimmed = (logoUrl ?? '').trim();
-
-  if (!trimmed || failed) {
+  if (!resolved || failed) {
     return (
       <BookOpen
         className={`${iconClassName} shrink-0 ${className}`}
@@ -39,10 +44,14 @@ export function SchoolLogo({
 
   return (
     <img
-      src={trimmed}
+      src={resolved}
       alt={`Logo ${schoolName}`}
       referrerPolicy="no-referrer"
-      onError={() => setFailed(true)}
+      onLoad={() => onStatusChange?.('loaded')}
+      onError={() => {
+        setFailed(true);
+        onStatusChange?.('error');
+      }}
       className={`${sizeClass} shrink-0 rounded-md object-contain bg-white/95 p-0.5 ${className}`}
     />
   );
