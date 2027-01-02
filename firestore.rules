@@ -215,6 +215,21 @@ service cloud.firestore {
         && data.updatedAt is timestamp;
     }
 
+    function isValidPublicSchoolConfig(data) {
+      return data.schoolName is string
+        && data.schoolName.size() >= 1
+        && data.schoolName.size() <= 160
+        && data.schoolLogoUrl is string
+        && data.schoolLogoUrl.size() <= 600
+        && data.npsn is string
+        && data.npsn.size() <= 40
+        && data.academicYear is string
+        && data.academicYear.size() >= 4
+        && data.academicYear.size() <= 30
+        && data.activeSemester in ['Ganjil', 'Genap']
+        && data.updatedAt is timestamp;
+    }
+
     function isValidSessionPolicy(data) {
       return !('sessionPolicy' in data)
         || (data.sessionPolicy is map
@@ -472,6 +487,19 @@ service cloud.firestore {
             ))
         );
       allow delete: if isAdmin() && isValidId(uid);
+    }
+
+    // === /publicConfig/{schoolId} (Identitas publik non-PII untuk halaman login & semua peran) ===
+    match /publicConfig/{schoolId} {
+      allow get: if isValidId(schoolId);
+      allow list: if false;
+      allow create, update: if isSchoolManager(schoolId)
+        && isValidId(schoolId)
+        && incoming().keys().hasAll(['schoolName', 'schoolLogoUrl', 'npsn', 'academicYear', 'activeSemester', 'updatedAt'])
+        && incoming().keys().hasOnly(['schoolName', 'schoolLogoUrl', 'npsn', 'academicYear', 'activeSemester', 'updatedAt'])
+        && isValidPublicSchoolConfig(incoming())
+        && incoming().updatedAt == request.time;
+      allow delete: if isAdmin() && isValidId(schoolId);
     }
 
     // === /schools/{schoolId} (Master Gate Parent) ===

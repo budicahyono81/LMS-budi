@@ -37,8 +37,10 @@ import {
   type User,
 } from 'firebase/auth';
 import {
+  DEFAULT_SCHOOL_ID,
   createEmptyOwnerMap,
   ensureCloudSessionProfile,
+  loadPublicSchoolConfig,
   loadSchoolStateFromCloud,
   parseCloudErrorMessage,
   syncStateDiffToCloud,
@@ -172,6 +174,39 @@ export default function App() {
     document.title = cleanName ? `LMS Pawitikra — ${cleanName}` : 'LMS Pawitikra';
   }, [state.config.schoolName]);
 
+  // Ambil identitas sekolah publik (non-PII) agar halaman login & seluruh peran mengikuti konfigurasi Super Admin
+  useEffect(() => {
+    let active = true;
+    void (async () => {
+      const publicCfg = await loadPublicSchoolConfig(DEFAULT_SCHOOL_ID);
+      if (!active || !publicCfg || cloudReadyRef.current) return;
+      setState((prev) => {
+        if (cloudReadyRef.current) return prev;
+        const unchanged =
+          prev.config.schoolName === publicCfg.schoolName &&
+          (prev.config.schoolLogoUrl ?? '') === publicCfg.schoolLogoUrl &&
+          prev.config.npsn === publicCfg.npsn &&
+          prev.config.academicYear === publicCfg.academicYear &&
+          prev.config.activeSemester === publicCfg.activeSemester;
+        if (unchanged) return prev;
+        return {
+          ...prev,
+          config: {
+            ...prev.config,
+            schoolName: publicCfg.schoolName,
+            schoolLogoUrl: publicCfg.schoolLogoUrl,
+            npsn: publicCfg.npsn,
+            academicYear: publicCfg.academicYear,
+            activeSemester: publicCfg.activeSemester,
+          },
+        };
+      });
+    })();
+    return () => {
+      active = false;
+    };
+  }, []);
+
   // Dengarkan perubahan autentikasi Google (Firebase Auth)
   useEffect(() => {
     const unsubscribe = onAuthStateChanged(auth, (fbUser) => {
@@ -185,6 +220,12 @@ export default function App() {
       }
 
       setFirebaseUser(fbUser);
+      const fbEmailLower = (fbUser.email ?? '').toLowerCase();
+      setSessionUserId((prevId) => {
+        if (!prevId) return null;
+        const prevUser = stateRef.current.users.find((u) => u.id === prevId);
+        return prevUser && prevUser.email.toLowerCase() === fbEmailLower ? prevId : null;
+      });
       const existingMeta = lmsService.loadSessionMeta();
       const nowIso = new Date().toISOString();
       if (existingMeta && existingMeta.authMode === 'google' && existingMeta.userId === fbUser.uid) {
@@ -237,6 +278,16 @@ export default function App() {
             }
           } else {
             cloudReadyRef.current = false;
+            if (loaded.schoolConfig) {
+              const cloudCfg = loaded.schoolConfig;
+              setState((prev) => ({
+                ...prev,
+                config: {
+                  ...prev.config,
+                  ...cloudCfg,
+                },
+              }));
+            }
             const localMatch =
               (profile.memberId
                 ? stateRef.current.users.find((u) => u.id === profile.memberId && u.active)
@@ -611,6 +662,7 @@ export default function App() {
         };
         lmsService.saveSessionMeta(freshMeta);
         lastTouchMsRef.current = Date.now();
+        setSessionUserId(null);
         setSessionMeta(freshMeta);
         notify(`Berhasil masuk dengan akun Google (${cred.user.email}).`);
         return { ok: true };
@@ -699,9 +751,32 @@ export default function App() {
         lastSyncedStateRef.current = loaded.state;
         cloudReadyRef.current = true;
         setState(loaded.state);
+        const emailLower = (firebaseUser.email ?? '').toLowerCase();
+        const matchedUser =
+          (cloudProfile.memberId
+            ? loaded.state.users.find((u) => u.id === cloudProfile.memberId && u.active)
+            : undefined) ??
+          loaded.state.users.find((u) => u.email.toLowerCase() === emailLower && u.active);
+        if (matchedUser) {
+          setSessionUserId(matchedUser.id);
+          setActiveNavId(ROLE_NAV_MAP[matchedUser.role][0].id);
+        } else {
+          setSessionUserId(null);
+          setActiveNavId(ROLE_NAV_MAP[cloudProfile.role][0].id);
+        }
         setCloudError(null);
         notify('Data terbaru berhasil dimuat dari basis data cloud.');
       } else {
+        if (loaded.schoolConfig) {
+          const cloudCfg = loaded.schoolConfig;
+          setState((prev) => ({
+            ...prev,
+            config: {
+              ...prev.config,
+              ...cloudCfg,
+            },
+          }));
+        }
         notify('Basis data cloud sekolah masih kosong. Gunakan "Unggah Data ke Cloud".', 'info');
       }
     } catch (error) {

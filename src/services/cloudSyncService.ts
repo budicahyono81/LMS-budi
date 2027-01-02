@@ -153,6 +153,70 @@ export interface CloudBootstrapResult {
   schoolExists: boolean;
 }
 
+export interface PublicSchoolConfigData {
+  schoolName: string;
+  schoolLogoUrl: string;
+  npsn: string;
+  academicYear: string;
+  activeSemester: 'Ganjil' | 'Genap';
+}
+
+function buildPublicSchoolConfigPayload(
+  config: Partial<LMSState['config']>
+): PublicSchoolConfigData {
+  const cleanYear = String(config.academicYear ?? '').trim();
+  const rawLogo = String(config.schoolLogoUrl ?? '').trim();
+  const safeLogo = rawLogo.length <= 600 ? rawLogo : '';
+  return {
+    schoolName: (String(config.schoolName ?? '').trim() || 'LMS Pawitikra').slice(0, 160),
+    schoolLogoUrl: safeLogo,
+    npsn: String(config.npsn ?? '').trim().slice(0, 40),
+    academicYear: cleanYear.length >= 4 ? cleanYear.slice(0, 30) : '2026/2027',
+    activeSemester: config.activeSemester === 'Genap' ? 'Genap' : 'Ganjil',
+  };
+}
+
+/**
+ * Membaca identitas sekolah publik (non-PII) agar halaman login dan semua peran
+ * (siswa, guru, orang tua) langsung menampilkan nama & logo sekolah sesuai konfigurasi Super Admin.
+ */
+export async function loadPublicSchoolConfig(
+  schoolId: string = DEFAULT_SCHOOL_ID
+): Promise<PublicSchoolConfigData | null> {
+  try {
+    const snap = await getDoc(doc(db, 'publicConfig', schoolId));
+    if (!snap.exists()) return null;
+    const data = snap.data();
+    if (typeof data.schoolName !== 'string' || !data.schoolName.trim()) {
+      return null;
+    }
+    return buildPublicSchoolConfigPayload({
+      schoolName: data.schoolName,
+      schoolLogoUrl: typeof data.schoolLogoUrl === 'string' ? data.schoolLogoUrl : '',
+      npsn: typeof data.npsn === 'string' ? data.npsn : '',
+      academicYear: typeof data.academicYear === 'string' ? data.academicYear : '2026/2027',
+      activeSemester: data.activeSemester === 'Genap' ? 'Genap' : 'Ganjil',
+    });
+  } catch {
+    return null;
+  }
+}
+
+async function syncPublicSchoolConfig(
+  schoolId: string,
+  config: Partial<LMSState['config']>
+): Promise<void> {
+  const payload = buildPublicSchoolConfigPayload(config);
+  try {
+    await setDoc(doc(db, 'publicConfig', schoolId), {
+      ...payload,
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, `publicConfig/${schoolId}`);
+  }
+}
+
 /**
  * Memastikan admin utama terdaftar di /admins dan /userDirectory saat masuk dengan akun Google terverifikasi.
  */
@@ -190,26 +254,42 @@ export async function ensureCloudSessionProfile(
   // 2. Pastikan dokumen /schools/{schoolId} ada (hanya dibuat oleh admin)
   let schoolExists = false;
   let isNewSchool = false;
+  let existingSchoolData: DocumentData | undefined;
+  let schoolReadDenied = false;
   const schoolPath = `schools/${schoolId}`;
   try {
     const schoolSnap = await getDoc(doc(db, 'schools', schoolId));
     schoolExists = schoolSnap.exists();
+    if (schoolExists) {
+      existingSchoolData = schoolSnap.data();
+    }
   } catch (error) {
-    // Pengguna baru non-admin mungkin belum punya akses baca sebelum userDirectory dibuat
-    if (!isBootstrapAdmin) {
+    const code =
+      error && typeof error === 'object' && 'code' in error
+        ? String((error as { code?: unknown }).code)
+        : '';
+    // Pengguna baru non-admin belum punya izin baca /schools/{schoolId} sebelum /userDirectory/{uid} dibuat.
+    if (!isBootstrapAdmin && code === 'permission-denied') {
+      schoolReadDenied = true;
+    } else if (!isBootstrapAdmin) {
       console.warn('Akses awal sekolah ditunda hingga direktori pengguna terdaftar.', error);
     }
   }
 
   if (!schoolExists && isBootstrapAdmin) {
+    const initialSchoolConfig = {
+      schoolName: (fallbackConfig.schoolName || 'LMS Pawitikra').trim().slice(0, 160),
+      schoolLogoUrl: (fallbackConfig.schoolLogoUrl ?? '').trim().slice(0, 600),
+      npsn: (fallbackConfig.npsn ?? '').trim().slice(0, 40),
+      academicYear: (fallbackConfig.academicYear || '2026/2027').trim().slice(0, 30),
+      activeSemester: (fallbackConfig.activeSemester === 'Genap' ? 'Genap' : 'Ganjil') as
+        | 'Ganjil'
+        | 'Genap',
+    };
     try {
       await setDoc(doc(db, 'schools', schoolId), {
         ownerUid: uid,
-        schoolName: (fallbackConfig.schoolName || 'LMS Pawitikra').trim().slice(0, 160),
-        schoolLogoUrl: (fallbackConfig.schoolLogoUrl ?? '').trim().slice(0, 600),
-        npsn: (fallbackConfig.npsn ?? '').trim().slice(0, 40),
-        academicYear: (fallbackConfig.academicYear || '2026/2027').trim().slice(0, 30),
-        activeSemester: fallbackConfig.activeSemester === 'Genap' ? 'Genap' : 'Ganjil',
+        ...initialSchoolConfig,
         meetingsEnabled: fallbackConfig.meetingsEnabled !== false,
         minQuizScore: Math.max(0, Math.min(100, Number(fallbackConfig.minQuizScore) || 0)),
         strictSequentialLocking: fallbackConfig.strictSequentialLocking !== false,
@@ -219,23 +299,43 @@ export async function ensureCloudSessionProfile(
         createdAt: serverTimestamp(),
         updatedAt: serverTimestamp(),
       });
+      await syncPublicSchoolConfig(schoolId, initialSchoolConfig);
       schoolExists = true;
       isNewSchool = true;
     } catch (error) {
       handleFirestoreError(error, OperationType.CREATE, schoolPath);
     }
+  } else if (schoolExists && isBootstrapAdmin && existingSchoolData) {
+    // Pastikan identitas publik (/publicConfig) selalu tersedia untuk login & seluruh peran.
+    const existingPublic = await loadPublicSchoolConfig(schoolId);
+    if (!existingPublic) {
+      try {
+        await syncPublicSchoolConfig(schoolId, {
+          schoolName: String(existingSchoolData.schoolName ?? fallbackConfig.schoolName ?? 'LMS Pawitikra'),
+          schoolLogoUrl: String(existingSchoolData.schoolLogoUrl ?? fallbackConfig.schoolLogoUrl ?? ''),
+          npsn: String(existingSchoolData.npsn ?? fallbackConfig.npsn ?? ''),
+          academicYear: String(existingSchoolData.academicYear ?? fallbackConfig.academicYear ?? '2026/2027'),
+          activeSemester: existingSchoolData.activeSemester === 'Genap' ? 'Genap' : 'Ganjil',
+        });
+      } catch (error) {
+        console.warn('Gagal menyalin identitas publik sekolah awal:', error);
+      }
+    }
   }
 
   // 3. Cari peran resmi dari indeks /schools/{schoolId}/memberRoles/{emailKey}
+  //    Selalu jalankan walaupun pembacaan /schools/{schoolId} ditolak untuk pengguna baru,
+  //    karena rules mengizinkan get memberRoles berbasis email terverifikasi tanpa userDirectory.
   const emailKey = encodeEmailKey(emailLower);
   let assignedRole: UserRole | null = null;
   let assignedMemberId: string | undefined;
   let assignedLinkedIds: string[] = [];
 
-  if (schoolExists) {
+  if (schoolExists || schoolReadDenied || !isBootstrapAdmin) {
     try {
       const roleSnap = await getDoc(doc(db, 'schools', schoolId, 'memberRoles', emailKey));
       if (roleSnap.exists()) {
+        schoolExists = true;
         const rd = roleSnap.data();
         if (typeof rd.role === 'string') assignedRole = rd.role as UserRole;
         if (typeof rd.memberId === 'string') assignedMemberId = rd.memberId;
@@ -244,8 +344,14 @@ export async function ensureCloudSessionProfile(
         }
       }
     } catch (error) {
-      // Pengguna baru yang belum terdaftar di memberRoles akan tetap ditangani aman dengan fallback peran siswa.
-      console.warn('Indeks peran email belum ditemukan atau belum tersedia:', error);
+      const code =
+        error && typeof error === 'object' && 'code' in error
+          ? String((error as { code?: unknown }).code)
+          : '';
+      // Dokumen memberRoles yang belum ada juga menghasilkan permission-denied pada aturan get.
+      if (code !== 'permission-denied') {
+        console.warn('Indeks peran email belum ditemukan atau belum tersedia:', error);
+      }
     }
   }
 
@@ -304,23 +410,35 @@ export async function ensureCloudSessionProfile(
       };
     }
 
-    if (isBootstrapAdmin || schoolExists) {
-      await setDoc(dirRef, {
-        uid,
-        email: emailLower,
-        displayName: cleanDisplayName,
-        schoolId,
-        role: resolvedRole,
-        ...(assignedRole && assignedMemberId
-          ? {
-              memberId: assignedMemberId,
-              emailKey,
-              linkedStudentIds: assignedLinkedIds,
-            }
-          : {}),
-        createdAt: serverTimestamp(),
-        updatedAt: serverTimestamp(),
-      });
+    if (isBootstrapAdmin || schoolExists || Boolean(assignedRole) || schoolReadDenied) {
+      try {
+        await setDoc(dirRef, {
+          uid,
+          email: emailLower,
+          displayName: cleanDisplayName,
+          schoolId,
+          role: resolvedRole,
+          ...(assignedRole && assignedMemberId
+            ? {
+                memberId: assignedMemberId,
+                emailKey,
+                linkedStudentIds: assignedLinkedIds,
+              }
+            : {}),
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+        schoolExists = true;
+      } catch (createErr) {
+        const code =
+          createErr && typeof createErr === 'object' && 'code' in createErr
+            ? String((createErr as { code?: unknown }).code)
+            : '';
+        // Jika sekolah belum dibuat admin sama sekali dan tidak ada di memberRoles, abaikan dengan tenang.
+        if (isBootstrapAdmin || Boolean(assignedRole) || !schoolReadDenied || code !== 'permission-denied') {
+          throw createErr;
+        }
+      }
     }
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, dirPath);
@@ -343,7 +461,12 @@ export async function loadSchoolStateFromCloud(
   schoolId: string,
   firebaseUser: User,
   profile?: { role?: UserRole; memberId?: string; linkedStudentIds?: string[] }
-): Promise<{ state: LMSState | null; isEmpty: boolean; ownerMap: LearningOwnerMap }> {
+): Promise<{
+  state: LMSState | null;
+  isEmpty: boolean;
+  ownerMap: LearningOwnerMap;
+  schoolConfig?: LMSState['config'];
+}> {
   const ownerMap = createEmptyOwnerMap();
   const schoolPath = `schools/${schoolId}`;
   let schoolData: DocumentData | undefined;
@@ -497,11 +620,26 @@ export async function loadSchoolStateFromCloud(
     subjectsDocs.length === 0 &&
     meetingsDocs.length === 0;
 
+  const parsedConfig: LMSState['config'] = {
+    schoolName: String(schoolData?.schoolName ?? 'LMS Pawitikra'),
+    schoolLogoUrl: String(schoolData?.schoolLogoUrl ?? ''),
+    npsn: String(schoolData?.npsn ?? ''),
+    academicYear: String(schoolData?.academicYear ?? '2026/2027'),
+    activeSemester: schoolData?.activeSemester === 'Genap' ? 'Genap' : 'Ganjil',
+    meetingsEnabled: schoolData?.meetingsEnabled !== false,
+    minQuizScore:
+      typeof schoolData?.minQuizScore === 'number' ? schoolData.minQuizScore : 75,
+    strictSequentialLocking: schoolData?.strictSequentialLocking !== false,
+    sessionPolicy: normalizeSessionPolicy(
+      schoolData?.sessionPolicy as LMSState['config']['sessionPolicy']
+    ),
+  };
+
   if (
     isEmpty &&
     !users.some((u) => u.email.toLowerCase() === (firebaseUser.email ?? '').toLowerCase())
   ) {
-    return { state: null, isEmpty: true, ownerMap };
+    return { state: null, isEmpty: true, ownerMap, schoolConfig: parsedConfig };
   }
 
   const assembled: LMSState = {
@@ -512,20 +650,7 @@ export async function loadSchoolStateFromCloud(
     appVersion:
       typeof schoolData?.appVersion === 'string' ? schoolData.appVersion : APP_VERSION,
     appliedPatches: [],
-    config: {
-      schoolName: String(schoolData?.schoolName ?? 'SMP Negeri 1 Nusantara'),
-      schoolLogoUrl: String(schoolData?.schoolLogoUrl ?? ''),
-      npsn: String(schoolData?.npsn ?? ''),
-      academicYear: String(schoolData?.academicYear ?? '2026/2027'),
-      activeSemester: schoolData?.activeSemester === 'Genap' ? 'Genap' : 'Ganjil',
-      meetingsEnabled: schoolData?.meetingsEnabled !== false,
-      minQuizScore:
-        typeof schoolData?.minQuizScore === 'number' ? schoolData.minQuizScore : 75,
-      strictSequentialLocking: schoolData?.strictSequentialLocking !== false,
-      sessionPolicy: normalizeSessionPolicy(
-        schoolData?.sessionPolicy as LMSState['config']['sessionPolicy']
-      ),
-    },
+    config: parsedConfig,
     users,
     classes: stripMeta<SchoolClass>(classesDocs),
     subjects: stripMeta<Subject>(subjectsDocs),
@@ -545,6 +670,7 @@ export async function loadSchoolStateFromCloud(
     state: migrateLMSState(assembled).state,
     isEmpty,
     ownerMap,
+    schoolConfig: parsedConfig,
   };
 }
 
@@ -637,6 +763,8 @@ export async function syncStateDiffToCloud(
     } catch (error) {
       handleFirestoreError(error, opType, `schools/${schoolId}`);
     }
+
+    await syncPublicSchoolConfig(schoolId, schoolFields as Partial<LMSState['config']>);
   }
 
   const prevRoleEntries = prevState.users

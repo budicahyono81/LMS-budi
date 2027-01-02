@@ -43,6 +43,20 @@
       },
       "required": ["email", "memberId", "role", "linkedStudentIds", "updatedAt"]
     },
+    "PublicSchoolConfig": {
+      "title": "PublicSchoolConfig",
+      "description": "Non-PII public school branding displayed on the login page and synced across all user roles and devices.",
+      "type": "object",
+      "properties": {
+        "schoolName": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "schoolLogoUrl": { "type": "string", "maxLength": 600 },
+        "npsn": { "type": "string", "maxLength": 40 },
+        "academicYear": { "type": "string", "minLength": 4, "maxLength": 30 },
+        "activeSemester": { "type": "string", "enum": ["Ganjil", "Genap"] },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["schoolName", "schoolLogoUrl", "npsn", "academicYear", "activeSemester", "updatedAt"]
+    },
     "School": {
       "title": "School",
       "description": "Master school configuration document serving as the parent gate for all school records.",
@@ -242,6 +256,10 @@
     "/userDirectory/{uid}": {
       "schema": { "$ref": "#/entities/UserDirectory" },
       "description": "Private user profile mapping Firebase Auth UID to school and role."
+    },
+    "/publicConfig/{schoolId}": {
+      "schema": { "$ref": "#/entities/PublicSchoolConfig" },
+      "description": "Non-PII school branding (name, logo URL, NPSN, year, semester) readable on the login page and all devices."
     },
     "/schools/{schoolId}": {
       "schema": { "$ref": "#/entities/School" },
